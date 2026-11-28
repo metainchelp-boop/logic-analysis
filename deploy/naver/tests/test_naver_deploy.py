@@ -893,23 +893,33 @@ class DeployScriptTest(unittest.TestCase):
         namespace['ROOT'] = self.host.root
         return namespace
 
-    def test_gzip_copy_restores_every_member_and_refuses_live_or_existing_targets(self):
+    def test_gzip_copy_manifest_alone_restores_every_member(self):
+        # 사람 복원 절차(문서): 구성원마다 풀고 manifest 의 size·sha256 과 대조한다.
+        import gzip as _gzip
         folder = self.host.root + '/var/backups/metainc/naver-deploy-db'
-        data = self.host.root + '/var/lib/metainc/naver-engine'
         originals = {name: self.host.read('/var/lib/metainc/naver-engine/' + name) for name in ('engine.db', 'engine.db-wal')}
         self.assertExit(self.host.deploy(C1), 0)
         copy = os.path.join(folder, os.listdir(folder)[0])
-        helper = self.helper_namespace()
-        out = os.path.join(self.host.root, 'restore-check')
-        with contextlib.redirect_stdout(io.StringIO()):
-            helper['gz_copy_restore'](copy, out)
-        self.assertEqual(sorted(os.listdir(out)), ['engine.db', 'engine.db-wal'])
-        for name, body in originals.items():
-            with open(os.path.join(out, name), 'rb') as handle:
-                self.assertEqual(handle.read(), body.encode() if isinstance(body, str) else body, name)
-        for target in (out, data, data + '/restore'):           # 기존 경로·운영 DB 폴더·그 안은 거절
-            with self.assertRaises(helper['Refuse']), contextlib.redirect_stderr(io.StringIO()):
-                helper['gz_copy_restore'](copy, target)
+        with open(os.path.join(copy, 'manifest.json')) as handle:
+            manifest = json.load(handle)
+        for name, entry in manifest['files'].items():
+            with open(os.path.join(copy, name + '.gz'), 'rb') as handle:
+                packed = handle.read()
+            self.assertEqual((len(packed), hashlib.sha256(packed).hexdigest()), (entry['gz_size'], entry['gz_sha256']))
+            body = _gzip.decompress(packed)
+            self.assertEqual((len(body), hashlib.sha256(body).hexdigest()), (entry['size'], entry['sha256']))
+            expected = originals[name]
+            self.assertEqual(body, expected.encode() if isinstance(expected, str) else expected, name)
+
+    def test_copy_over_time_limit_stops_with_db_copy_and_keeps_previous(self):
+        folder = self.host.root + '/var/backups/metainc/naver-deploy-db'
+        self.assertExit(self.host.deploy(C1), 0)
+        first = os.listdir(folder)
+        done = self.host.run('deploy', C2, self.host.tar(C2), NAVER_DEPLOY_FAKE_COPY_SECONDS='-1')
+        self.assertExit(done, 2)
+        self.assertEqual(result_of(done)['reason'], 'DB_COPY')
+        self.assertEqual(os.listdir(folder), first)                     # 직전 사본 그대로, 만들다 만 .copying 없음
+        self.assertIn(C1, self.host.read('/etc/systemd/system/metainc-naver-engine.service'))   # 직전 판(C1)으로 복원
 
     def test_new_gzip_copy_replaces_old_raw_copy_and_keeps_pinned_migration_copy(self):
         folder = self.host.root + '/var/backups/metainc/naver-deploy-db'
@@ -942,20 +952,44 @@ class DeployScriptTest(unittest.TestCase):
         new = [n for n in names if n != '20261002T000000Z-bbbbbbbbbbbb'][0]
         self.assertEqual(sorted(os.listdir(os.path.join(folder, new))), ['engine.db-wal.gz', 'engine.db.gz', 'manifest.json'])
 
-    def test_deploy_gzip_partial_is_cleaned_but_migration_partial_is_kept(self):
+    def test_unfinished_copying_folder_is_cleaned_but_migration_partial_is_kept(self):
         folder = self.host.root + '/var/backups/metainc/naver-deploy-db'
         os.makedirs(folder, mode=0o700)
-        deploy_partial = os.path.join(folder, '20261001T000000Z-cccccccccccc.partial')
+        copying = os.path.join(folder, '20261001T000000Z-cccccccccccc.copying')
         migration_partial = os.path.join(folder, '20261002T000000Z-dddddddddddd.partial')
-        for path, children in ((deploy_partial, ('copy-v3', 'engine.db.gz.partial')),
+        for path, children in ((copying, ('engine.db.gz', 'engine.db-wal.gz.partial')),
                                (migration_partial, ('engine.db.gz.partial',))):
             os.mkdir(path, 0o700)
             for child in children:
                 with open(os.path.join(path, child), 'wb') as handle:
                     handle.write(b'x')
         self.assertExit(self.host.deploy(C1), 0)
-        self.assertFalse(os.path.exists(deploy_partial))                  # 지난 배포의 압축 부분본은 정리
+        self.assertFalse(os.path.exists(copying))                         # 지난 배포가 만들다 만 압축 사본은 정리
         self.assertTrue(os.path.isdir(migration_partial))                 # 이관 압축 부분본은 사람 확인까지 보존
+
+    def broken_newest_case(self, damage):
+        # 가장 새 완성 v3 사본이 망가졌으면(압축본 없음·잘림) 정상 이전 사본을 지우지 않고 BACKUP_SAFETY 로 멈춘다.
+        folder = self.host.root + '/var/backups/metainc/naver-deploy-db'
+        self.assertExit(self.host.deploy(C1), 0)
+        good = os.listdir(folder)[0]
+        broken = os.path.join(folder, '20991231T000000Z-ffffffffffff')
+        shutil.copytree(os.path.join(folder, good), broken)
+        damage(broken)
+        done = self.host.deploy(C2)
+        self.assertExit(done, 2)
+        self.assertEqual(result_of(done)['reason'], 'BACKUP_SAFETY')
+        self.assertIn(good, os.listdir(folder))
+        self.assertIn(C1, self.host.read('/etc/systemd/system/metainc-naver-engine.service'))   # 직전 판(C1)으로 복원
+
+    def test_v3_copy_with_manifest_only_never_prunes_the_good_previous_copy(self):
+        self.broken_newest_case(lambda broken: [os.unlink(os.path.join(broken, n)) for n in os.listdir(broken)
+                                                if n.endswith('.gz')])
+
+    def test_v3_copy_with_truncated_gzip_never_prunes_the_good_previous_copy(self):
+        def truncate(broken):
+            with open(os.path.join(broken, 'engine.db.gz'), 'r+b') as handle:
+                handle.truncate(1)
+        self.broken_newest_case(truncate)
 
     def test_gzip_copy_with_unexpected_child_or_bad_manifest_refused(self):
         def make(folder, data):
