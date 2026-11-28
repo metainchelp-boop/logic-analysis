@@ -3043,6 +3043,13 @@ jobs:
               for p in 'ClientDeleteDialog' 'delete-preview' '지금은 지울 수 없어요' '확인 못함'; do
                 printf "    %-24s %s\n" "$p" "$(grep -cF "$p" "/root/logic-analysis-deploy/frontend/dist/$APPF" 2>/dev/null || echo 못읽음)"
               done
+              python3 - "/root/logic-analysis-deploy/frontend/dist/$APPF" <<'PYB' || echo "    ⚠️ 묶음 읽기 실패"
+            import sys
+            s = open(sys.argv[1], encoding="utf-8").read()
+            for t in ("지금은 지울 수 없어요", "전산과 연결된", "함께 삭제", "업체 삭제"):
+                esc = "".join("\\u%04X" % ord(ch) if ord(ch) > 127 else ch for ch in t)
+                print(f"    {t}: 글자 그대로 {s.count(t)} · 유니코드 표기 {s.count(esc) + s.count(esc.lower())}")
+            PYB
             else
               echo "    bundle.json 없음"
             fi
