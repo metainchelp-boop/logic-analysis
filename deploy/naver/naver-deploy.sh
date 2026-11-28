@@ -627,7 +627,7 @@ def verify_copy(source_dir, target_dir, *names):
 # 이관 사본(v2, purpose pre-migration-*, engine.db.gz 하나, pinned)과는 version 으로 가르고, 만드는 중인 폴더는
 # 이관 부분본(.partial)과 다른 이름(.copying)을 써서 다음 실행이 항상 정리한다.
 COPY_GZ_LEVEL = 1
-COPY_SECONDS = 180   # 정지 중 압축 복사(원본 재해시·풀기 대조 포함) 상한. 넘으면 DB_COPY 로 멈추고 직전 판으로 복원한다.
+COPY_SECONDS = 180   # 정지 중 압축 복사부터 게시 뒤 새 사본 재검증까지의 상한. 넘으면 멈추고 직전 판으로 복원한다.
 V3_KEYS = {'version', 'purpose', 'files'}
 V3_FILE_KEYS = {'size', 'sha256', 'stored', 'gz_size', 'gz_sha256'}
 
@@ -648,26 +648,55 @@ def manifest_v3(value):
     return value
 
 
-def gz_copy(source_dir, target_dir, *names):
+def copy_deadline():
+    """압축 복사·게시 뒤 재검증이 함께 쓰는 마감 시각(time.monotonic 기준, 시스템 전체 공통 시계)을 낸다."""
+    limit = int(os.environ.get('NAVER_DEPLOY_FAKE_COPY_SECONDS', COPY_SECONDS)) if ROOT else COPY_SECONDS
+    print('%.3f' % (time.monotonic() + limit))
+
+
+def deadline_check(deadline, code):
+    """deadline(copy-deadline 이 낸 값)을 읽어, 넘었으면 code 로 거부하는 확인 함수를 돌려준다."""
+    try:
+        limit = float(deadline)
+    except (TypeError, ValueError):
+        fail('%s: 마감 시각 형식 오류' % code)
+
+    def in_time(stage):
+        if time.monotonic() > limit:
+            fail('%s: 압축 사본 시간 상한(%d초)을 넘었습니다(%s)' % (code, COPY_SECONDS, stage))
+    return in_time
+
+
+def timed_sha(fd, in_time, stage):
+    """열린 fd 를 처음부터 끝까지 읽어 (sha256, 바이트 수)를 낸다. 1MiB 마다 마감을 확인한다."""
+    digest, total = hashlib.sha256(), 0
+    os.lseek(fd, 0, os.SEEK_SET)
+    while True:
+        chunk = os.read(fd, MIB)
+        if not chunk:
+            return digest.hexdigest(), total
+        digest.update(chunk)
+        total += len(chunk)
+        in_time(stage)
+
+
+def gz_copy(source_dir, target_dir, deadline, *names):
     """엔진 정지 상태 DB 파일을 target_dir(빈 .copying 폴더) 안에 이름.gz 로 압축 복사한다.
     읽은 바이트의 sha256·크기를 구하고, 원본을 다시 읽어 같은지·읽는 동안 바뀌지 않았는지 확인하고, 압축본을 풀어
-    같은지 확인한 뒤에만 manifest v3 를 남긴다. 하나라도 다르거나 시간 상한(COPY_SECONDS)을 넘으면 거부
-    (부르는 쪽이 .copying 을 정리한다)."""
+    같은지 확인한 뒤에만 manifest v3 를 남긴다. 하나라도 다르거나 마감(deadline)을 넘으면 거부
+    (부르는 쪽이 .copying 을 정리한다). 모든 읽기 반복과 마지막 fsync 뒤에 마감을 확인한다.
+    마지막에 manifest 원문 sha256 을 낸다 — 게시 뒤 정리(backup-prune)가 같은 manifest 인지 대조한다."""
     import gzip
     if not COPYING_DIR_NAME.match(os.path.basename(target_dir)) or os.listdir(target_dir):
         fail('DB_COPY: 사본 폴더가 이름 규칙(.copying)이 아니거나 비어 있지 않습니다')
-    limit = int(os.environ.get('NAVER_DEPLOY_FAKE_COPY_SECONDS', COPY_SECONDS)) if ROOT else COPY_SECONDS
-    started = time.monotonic()
-
-    def in_time(stage):
-        if time.monotonic() - started > limit:
-            fail('DB_COPY: 압축 복사 시간 상한 %d초를 넘었습니다(%s)' % (limit, stage))
+    in_time = deadline_check(deadline, 'DB_COPY')
+    in_time('시작')
     files = {}
     for name in names:
         if not DB_NAME.match(name):
             fail('DB_COPY: 예상하지 못한 이름 %s' % name)
         source = os.path.join(source_dir, name)
-        fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         try:
             before = os.fstat(fd)
             if not stat.S_ISREG(before.st_mode):
@@ -698,9 +727,15 @@ def gz_copy(source_dir, target_dir, *names):
                 byte = handle.read(1)
                 handle.seek(-9, os.SEEK_END)
                 handle.write(bytes([byte[0] ^ 0xFF]))
-        if file_sha(source) != digest.hexdigest():
-            fail('DB_COPY: 원본을 다시 읽은 sha256 이 다릅니다 %s' % name)
-        in_time('원본 재확인')
+        fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            again = os.fstat(fd)
+            if not stat.S_ISREG(again.st_mode) or (again.st_dev, again.st_ino) != (before.st_dev, before.st_ino):
+                fail('DB_COPY: 원본이 다른 파일로 바뀌었습니다 %s' % name)
+            if timed_sha(fd, in_time, '원본 재확인') != (digest.hexdigest(), total):
+                fail('DB_COPY: 원본을 다시 읽은 sha256 이 다릅니다 %s' % name)
+        finally:
+            os.close(fd)
         check, size = hashlib.sha256(), 0
         try:
             with gzip.open(partial, 'rb') as zipped:
@@ -717,15 +752,21 @@ def gz_copy(source_dir, target_dir, *names):
             fail('DB_COPY: 압축본을 푼 내용이 원본과 다릅니다 %s' % name)
         final = os.path.join(target_dir, name + '.gz')
         os.rename(partial, final)
+        fd = os.open(final, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            gz_sha, gz_size = timed_sha(fd, in_time, '압축본 해시')
+        finally:
+            os.close(fd)
         files[name] = {'size': total, 'sha256': digest.hexdigest(), 'stored': 'gzip',
-                       'gz_size': os.lstat(final).st_size, 'gz_sha256': file_sha(final)}
+                       'gz_size': gz_size, 'gz_sha256': gz_sha}
     manifest = {'version': 3, 'purpose': 'pre-deploy', 'files': files}
     if manifest_v3(manifest) is None:
         fail('DB_COPY: manifest v3 형식 오류')
+    body = json.dumps(manifest, sort_keys=True).encode()
     path = os.path.join(target_dir, 'manifest.json')
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, 'w') as handle:
-        json.dump(manifest, handle, sort_keys=True)
+    with os.fdopen(fd, 'wb') as handle:
+        handle.write(body)
         handle.flush()
         os.fsync(handle.fileno())
     for name in [n + '.gz' for n in names] + ['manifest.json']:
@@ -735,7 +776,9 @@ def gz_copy(source_dir, target_dir, *names):
         finally:
             os.close(fd)
     fsync_folder(target_dir)
-    print(' '.join('%s=%d/%d' % (n, files[n]['size'], files[n]['gz_size']) for n in names))
+    in_time('마무리 fsync')
+    print(' '.join('%s=%d/%d' % (n, files[n]['size'], files[n]['gz_size']) for n in names)
+          + ' manifest_sha256=' + hashlib.sha256(body).hexdigest())
 
 
 def open_dir_nofollow(path):
@@ -790,6 +833,19 @@ def manifest_v2(value):
     return value
 
 
+def manifest_v1(value, sizes):
+    """엄격한 v1 manifest(예전 원본 사본, verify-copy 가 남김): {DB 이름: {size, sha256}}, engine.db 포함,
+    자식은 manifest + 그 이름들과 정확히 같고 실제 크기가 같아야 한다. 아니면 None."""
+    if type(value) is not dict or 'engine.db' not in value or set(sizes) != set(value) | {'manifest.json'}:
+        return None
+    for name, entry in value.items():
+        if (not DB_NAME.match(name) or type(entry) is not dict or set(entry) != {'size', 'sha256'}
+                or type(entry['size']) is not int or entry['size'] != sizes[name]
+                or not isinstance(entry['sha256'], str) or not SHA_RE.match(entry['sha256'])):
+            return None
+    return value
+
+
 def read_small_child(fd, name, limit=65536):
     child = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
     try:
@@ -828,25 +884,24 @@ def backup_entries(root_fd):
                     fail('BACKUP_SAFETY: 사본 폴더 %s 에 예상하지 못한 항목이 있습니다' % name)
                 sizes[item] = child.st_size
             if not partial and not copying:
-                # 완성 폴더의 형식은 manifest 로 먼저 판별한다: v3(배포 gzip)·v2(이관 gzip)·그 밖은 옛 원본(v1, gzip 없음).
-                value = None
-                if 'manifest.json' in items:
-                    try:
-                        value = json.loads(read_small_child(fd, 'manifest.json'))
-                    except ValueError:
-                        value = None
+                # 완성 폴더는 형식마다 양성으로 확인한다: v3(배포 gzip)·v2(이관 gzip)·v1(예전 원본) 중 하나와 정확히
+                # 맞아야 한다. manifest 가 없거나 읽을 수 없거나 어느 형식과도 맞지 않으면 아무것도 지우지 않고 멈춘다.
+                if 'manifest.json' not in items:
+                    fail('BACKUP_SAFETY: 완성 사본 %s 에 manifest 가 없습니다' % name)
+                try:
+                    value = json.loads(read_small_child(fd, 'manifest.json'))
+                except ValueError:
+                    fail('BACKUP_SAFETY: 완성 사본 %s 의 manifest 를 읽을 수 없습니다' % name)
                 v3 = manifest_v3(value)
+                v2 = manifest_v2(value) if set(items) == V2_CHILDREN else None
                 if v3 is not None:
                     if set(items) != {'manifest.json'} | {n + '.gz' for n in v3['files']} or any(
                             sizes[n + '.gz'] != entry['gz_size'] for n, entry in v3['files'].items()):
                         fail('BACKUP_SAFETY: v3 사본 %s 의 자식 구성 또는 압축본 크기가 manifest 와 다릅니다' % name)
-                elif any(item.endswith('.gz') for item in items):
-                    v2 = manifest_v2(value) if set(items) == V2_CHILDREN else None
-                    if v2 is None:
-                        fail('BACKUP_SAFETY: gzip 사본 %s 의 자식 구성·manifest 가 v2(이관)·v3(배포) 어느 쪽과도 맞지 않습니다' % name)
+                elif v2 is not None:
                     pinned = v2['pinned']
-                elif value is not None and type(value) is dict and value.get('version') is not None:
-                    fail('BACKUP_SAFETY: 사본 %s 의 manifest 판(version)이 자식 구성과 맞지 않습니다' % name)
+                elif manifest_v1(value, sizes) is None:
+                    fail('BACKUP_SAFETY: 완성 사본 %s 이 v1·v2·v3 어느 형식과도 맞지 않습니다' % name)
         finally:
             os.close(fd)
         found[name] = (info.st_dev, info.st_ino, pinned)
@@ -878,10 +933,13 @@ def remove_backup_entry(root_fd, name, identity):
     os.rmdir(name, dir_fd=root_fd)
 
 
-def backup_prune(folder, keep, expect=None):
+def backup_prune(folder, keep, expect=None, manifest_sha=None, deadline=None):
     """완성된 사본 중 최신 keep 개와 pin 된(v2 pinned:true) 사본만 남긴다.
     모든 사본 항목을 먼저 검사하고, 하나라도 이상하면 아무것도 지우지 않는다. expect(방금 게시한 새 사본 이름)를 주면
-    그것이 가장 새 완성 사본이고 v3 압축본 해시까지 manifest 와 같을 때만 정리한다."""
+    manifest_sha(gz-copy 가 쓴 manifest 원문 sha256)·deadline 도 함께 받아, 그것이 가장 새 완성 사본이고 manifest 가
+    만든 그대로이며 압축본 크기·해시가 manifest 와 같고 마감 안일 때만 정리한다."""
+    if expect is not None and (not isinstance(manifest_sha, str) or not SHA_RE.match(manifest_sha) or deadline is None):
+        fail('BACKUP_SAFETY: 새 사본 대조 값(manifest sha256·마감)이 없습니다')
     root_fd = open_dir_nofollow(folder)
     try:
         entries = backup_entries(root_fd)
@@ -889,7 +947,7 @@ def backup_prune(folder, keep, expect=None):
         if expect is not None:
             if not names or names[-1] != expect:
                 fail('BACKUP_SAFETY: 방금 만든 사본이 가장 새 완성 사본이 아닙니다')
-            verify_v3_copy(root_fd, expect)
+            verify_v3_copy(root_fd, expect, manifest_sha, deadline)
         for name in names[:-int(keep)] if len(names) > int(keep) else []:
             if entries[name][2]:
                 continue
@@ -899,25 +957,29 @@ def backup_prune(folder, keep, expect=None):
         os.close(root_fd)
 
 
-def verify_v3_copy(root_fd, name):
-    """정리의 기준이 될 v3 사본을 끝까지 확인한다: 정확한 자식·압축본 크기·sha256 이 manifest 와 같아야 한다."""
+def verify_v3_copy(root_fd, name, manifest_sha, deadline):
+    """정리의 기준이 될 v3 사본을 끝까지 확인한다: manifest 원문이 gz-copy 가 쓴 그대로(sha256)이고, 정확한 자식·
+    압축본 크기·sha256 이 manifest 와 같아야 한다. 1MiB 마다·끝에 마감을 확인한다."""
+    in_time = deadline_check(deadline, 'BACKUP_SAFETY')
     fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
     try:
-        manifest = manifest_v3(json.loads(read_small_child(fd, 'manifest.json')))
+        body = read_small_child(fd, 'manifest.json')
+        if hashlib.sha256(body).hexdigest() != manifest_sha:
+            fail('BACKUP_SAFETY: 방금 만든 사본의 manifest 가 만든 직후와 다릅니다')
+        manifest = manifest_v3(json.loads(body))
         if manifest is None or set(os.listdir(fd)) != {'manifest.json'} | {n + '.gz' for n in manifest['files']}:
             fail('BACKUP_SAFETY: 방금 만든 사본이 v3 형식이 아닙니다')
         for item, entry in manifest['files'].items():
-            child = os.open(item + '.gz', os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+            child = os.open(item + '.gz', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
             try:
                 if not stat.S_ISREG(os.fstat(child).st_mode) or os.fstat(child).st_size != entry['gz_size']:
                     fail('BACKUP_SAFETY: 방금 만든 사본의 압축본 크기가 manifest 와 다릅니다 %s' % item)
-                digest = hashlib.sha256()
-                for chunk in iter(lambda: os.read(child, MIB), b''):
-                    digest.update(chunk)
+                digest, _ = timed_sha(child, in_time, '새 사본 재검증')
             finally:
                 os.close(child)
-            if digest.hexdigest() != entry['gz_sha256']:
+            if digest != entry['gz_sha256']:
                 fail('BACKUP_SAFETY: 방금 만든 사본의 압축본 해시가 manifest 와 다릅니다 %s' % item)
+        in_time('새 사본 재검증 끝')
     finally:
         os.close(fd)
 
@@ -3421,7 +3483,7 @@ COMMANDS = {'unit-parse': unit_parse, 'override-check': override_check, 'subst':
             'state-get': state_get, 'history-add': history_add, 'prune-list': prune_list,
             'prune-history': prune_history, 'db-files': db_files, 'same-size': same_size,
             'backup-prune': backup_prune, 'sha': sha, 'tree-sha': tree_sha, 'result-json': result_json,
-            'inspect': inspect, 'verify-copy': verify_copy, 'gz-copy': gz_copy,
+            'inspect': inspect, 'verify-copy': verify_copy, 'gz-copy': gz_copy, 'copy-deadline': copy_deadline,
             'partial-prune': partial_prune,
             'disk-budget': disk_budget, 'image-sizes': image_sizes, 'cleanup-plan': cleanup_plan, 'disk-usage': disk_usage, 'cleanup': cleanup, 'env-switches': env_switches, 'container-mounts': container_mounts,
             'cleanup-artifacts-plan': lambda: cleanup_plan(artifacts_only=True),
@@ -4230,17 +4292,21 @@ EOF
   DB_BACKUP="$DB_BACKUPS/$stamp-$(printf '%s' "$cur" | cut -c1-12)"
   mkdir -m 700 "$R$DB_BACKUP.copying"
   files=$(py db-files "$R$DATA_DIR")
-  # 구성원마다 이름.gz 로 압축 복사하고, 원본 재확인·압축본 풀기 대조가 끝난 뒤에만 manifest v3 를 남긴다(시간 상한).
+  # 구성원마다 이름.gz 로 압축 복사하고, 원본 재확인·압축본 풀기 대조가 끝난 뒤에만 manifest v3 를 남긴다.
+  # 마감(copy_deadline, 180초)은 압축 복사부터 게시 뒤 새 사본 재검증까지 함께 센다. 넘으면 멈추고 직전 판으로 복원.
+  copy_deadline=$(py copy-deadline)
   # shellcheck disable=SC2086
-  if ! info=$(py gz-copy "$R$DATA_DIR" "$R$DB_BACKUP.copying" ${files#* }); then
+  if ! info=$(py gz-copy "$R$DATA_DIR" "$R$DB_BACKUP.copying" "$copy_deadline" ${files#* }); then
     py partial-prune "$R$DB_BACKUPS" >/dev/null || true
     DB_BACKUP=''
     die DB_COPY "$info"
   fi
+  manifest_sha=${info##* manifest_sha256=}
   mv "$R$DB_BACKUP.copying" "$R$DB_BACKUP"
   sync
   log "DB 파일 압축 복사·검증(정지 상태, 원본·푼 내용 크기·sha256, 원본/압축 바이트): $DB_BACKUP ($info)"
-  info=$(py backup-prune "$R$DB_BACKUPS" 1 "${DB_BACKUP##*/}") || die BACKUP_SAFETY "$info"
+  info=$(py backup-prune "$R$DB_BACKUPS" 1 "${DB_BACKUP##*/}" "$manifest_sha" "$copy_deadline") \
+    || die BACKUP_SAFETY "$info"
   [ -z "$info" ] || log "직전 DB 사본 정리(새 사본 검증 뒤): $info"
 
   # ── 8. unit 교체(커밋만 치환, 치환 개수 단언) → daemon-reload → 컨테이너 생성 ──

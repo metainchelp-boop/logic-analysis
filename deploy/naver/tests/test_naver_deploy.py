@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -902,14 +903,21 @@ class DeployScriptTest(unittest.TestCase):
         copy = os.path.join(folder, os.listdir(folder)[0])
         with open(os.path.join(copy, 'manifest.json')) as handle:
             manifest = json.load(handle)
+        work = tempfile.mkdtemp()                                         # 문서 절차: 새 빈 폴더 · 절대 입력 경로
+        self.addCleanup(shutil.rmtree, work)
         for name, entry in manifest['files'].items():
             with open(os.path.join(copy, name + '.gz'), 'rb') as handle:
                 packed = handle.read()
             self.assertEqual((len(packed), hashlib.sha256(packed).hexdigest()), (entry['gz_size'], entry['gz_sha256']))
-            body = _gzip.decompress(packed)
+            with open(os.path.join(work, name), 'wb') as out:
+                done = subprocess.run(['gzip', '-dc', os.path.join(copy, name + '.gz')], stdout=out)
+            self.assertEqual(done.returncode, 0, name)
+            with open(os.path.join(work, name), 'rb') as handle:
+                body = handle.read()
             self.assertEqual((len(body), hashlib.sha256(body).hexdigest()), (entry['size'], entry['sha256']))
             expected = originals[name]
             self.assertEqual(body, expected.encode() if isinstance(expected, str) else expected, name)
+            self.assertEqual(_gzip.decompress(packed), body)
 
     def test_copy_over_time_limit_stops_with_db_copy_and_keeps_previous(self):
         folder = self.host.root + '/var/backups/metainc/naver-deploy-db'
@@ -926,7 +934,8 @@ class DeployScriptTest(unittest.TestCase):
         os.makedirs(folder, mode=0o700)
         old = os.path.join(folder, '20261001T000000Z-aaaaaaaaaaaa')         # 예전 원본(v1) 사본
         os.mkdir(old, 0o700)
-        for name, body in (('engine.db', b'old raw'), ('manifest.json', b'{}')):
+        v1 = json.dumps({'engine.db': {'size': 7, 'sha256': hashlib.sha256(b'old raw').hexdigest()}}).encode()
+        for name, body in (('engine.db', b'old raw'), ('manifest.json', v1)):
             with open(os.path.join(old, name), 'wb') as handle:
                 handle.write(body)
         helper = self.helper_namespace()
@@ -990,6 +999,108 @@ class DeployScriptTest(unittest.TestCase):
             with open(os.path.join(broken, 'engine.db.gz'), 'r+b') as handle:
                 handle.truncate(1)
         self.broken_newest_case(truncate)
+
+    def test_completed_copy_with_unreadable_manifest_never_prunes_the_good_previous_copy(self):
+        def damage(broken):
+            for name in os.listdir(broken):
+                os.unlink(os.path.join(broken, name))
+            with open(os.path.join(broken, 'manifest.json'), 'w') as handle:
+                handle.write('{"version":3,')                             # JSON 자체가 잘림 · gzip 없음
+        self.broken_newest_case(damage)
+
+    @staticmethod
+    def write_children(path, children):
+        os.mkdir(path, 0o700)
+        for name, body in children.items():
+            with open(os.path.join(path, name), 'wb') as handle:
+                handle.write(body)
+
+    def test_shared_prune_refuses_completed_copy_matching_no_format(self):
+        # 이관 경로가 쓰는 expect 없는 공용 정리도 v1·v2·v3 어느 형식과도 맞지 않는 완성 사본이 있으면 아무것도 지우지 않는다.
+        helper = self.helper_namespace()
+        v1 = lambda body, size=None: json.dumps({'engine.db': {'size': len(body) if size is None else size,
+                                                               'sha256': hashlib.sha256(body).hexdigest()}}).encode()
+        cases = {'truncated_manifest': {'manifest.json': b'{"version":3,'},
+                 'raw_without_manifest': {'engine.db': b'raw'},
+                 'raw_size_differs': {'engine.db': b'raw', 'manifest.json': v1(b'raw', size=4)},
+                 'raw_extra_member': {'engine.db': b'raw', 'engine.db-wal': b'w', 'manifest.json': v1(b'raw')},
+                 'versioned_raw': {'engine.db': b'raw', 'manifest.json': b'{"version": 1, "engine.db": {}}'}}
+        for kind, children in cases.items():
+            with self.subTest(kind), tempfile.TemporaryDirectory() as folder:
+                good = os.path.join(folder, '20261001T000000Z-aaaaaaaaaaaa')
+                self.write_children(good, {'engine.db': b'old', 'manifest.json': v1(b'old')})
+                self.write_children(os.path.join(folder, '20261002T000000Z-bbbbbbbbbbbb'), children)
+                with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(helper['Refuse']):
+                    helper['backup_prune'](folder, '1')
+                self.assertTrue(os.path.isdir(good))
+        with tempfile.TemporaryDirectory() as folder:                    # 대조군: 정상 v1 둘이면 오래된 것만 지운다
+            for name, body in (('20261001T000000Z-aaaaaaaaaaaa', b'old'), ('20261002T000000Z-bbbbbbbbbbbb', b'new')):
+                self.write_children(os.path.join(folder, name), {'engine.db': body, 'manifest.json': v1(body)})
+            with contextlib.redirect_stdout(io.StringIO()):
+                helper['backup_prune'](folder, '1')
+            self.assertEqual(os.listdir(folder), ['20261002T000000Z-bbbbbbbbbbbb'])
+
+    def make_v3_copy(self, helper, folder, name, deadline=None):
+        data = self.host.root + '/var/lib/metainc/naver-engine'
+        target = os.path.join(folder, name + '.copying')
+        os.mkdir(target, 0o700)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            helper['gz_copy'](data, target, str(time.monotonic() + 600) if deadline is None else deadline,
+                              'engine.db', 'engine.db-wal')
+        os.rename(target, os.path.join(folder, name))
+        return out.getvalue().split('manifest_sha256=')[1].strip()
+
+    def test_prune_refuses_manifest_changed_after_copy_and_keeps_previous(self):
+        folder = self.host.root + '/var/backups/metainc/naver-deploy-db'
+        self.assertExit(self.host.deploy(C1), 0)
+        good = os.listdir(folder)[0]
+        helper = self.helper_namespace()
+        new = '20991231T000000Z-ffffffffffff'
+        sha = self.make_v3_copy(helper, folder, new)
+        path = os.path.join(folder, new, 'manifest.json')
+        with open(path) as handle:
+            text = handle.read()
+        raw = json.loads(text)['files']['engine.db']['sha256']
+        with open(path, 'w') as handle:                                   # 원본 sha256 한 자리만 바꿈(같은 길이)
+            handle.write(text.replace(raw, raw[:-1] + ('1' if raw[-1] == '0' else '0')))
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(helper['Refuse']) as caught:
+            helper['backup_prune'](folder, '1', new, sha, str(time.monotonic() + 600))
+        self.assertIn('manifest', str(caught.exception))
+        self.assertEqual(sorted(os.listdir(folder)), sorted([good, new]))
+        with open(path, 'w') as handle:                                   # 대조군: 만든 그대로면 직전 사본을 지운다
+            handle.write(text)
+        with contextlib.redirect_stdout(io.StringIO()):
+            helper['backup_prune'](folder, '1', new, sha, str(time.monotonic() + 600))
+        self.assertEqual(os.listdir(folder), [new])
+
+    def test_copy_deadline_is_checked_after_last_fsync(self):
+        # 마지막 압축본 해시·manifest fsync 까지 끝난 뒤 시계가 상한을 넘었어도 성공으로 내지 않는다(DB_COPY).
+        helper = self.helper_namespace()
+        folder = self.host.root + '/var/backups/metainc/naver-deploy-db'
+        os.makedirs(folder, mode=0o700)
+        clock = [0.0]
+        real = helper['fsync_folder']
+
+        def slow_fsync_folder(path):
+            real(path)
+            clock[0] = helper['COPY_SECONDS'] + 1.0
+        with mock.patch.object(helper['time'], 'monotonic', lambda: clock[0]), \
+                mock.patch.dict(helper, {'fsync_folder': slow_fsync_folder}), self.assertRaises(helper['Refuse']) as caught:
+            self.make_v3_copy(helper, folder, '20991231T000000Z-ffffffffffff', deadline=str(float(helper['COPY_SECONDS'])))
+        self.assertIn('DB_COPY', str(caught.exception))
+
+    def test_post_publish_verify_over_deadline_keeps_both_copies(self):
+        folder = self.host.root + '/var/backups/metainc/naver-deploy-db'
+        self.assertExit(self.host.deploy(C1), 0)
+        good = os.listdir(folder)[0]
+        helper = self.helper_namespace()
+        new = '20991231T000000Z-ffffffffffff'
+        sha = self.make_v3_copy(helper, folder, new)
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(helper['Refuse']) as caught:
+            helper['backup_prune'](folder, '1', new, sha, str(time.monotonic() - 1))
+        self.assertIn('BACKUP_SAFETY', str(caught.exception))
+        self.assertEqual(sorted(os.listdir(folder)), sorted([good, new]))
 
     def test_gzip_copy_with_unexpected_child_or_bad_manifest_refused(self):
         def make(folder, data):

@@ -704,9 +704,11 @@ class CodeOnlyDeployTest(unittest.TestCase):
                        'pinned': True, 'run': '20261101T000000Z-' + '1' * 12,
                        'files': {'engine.db': {'size': 3, 'sha256': hashlib.sha256(raw).hexdigest(), 'stored': 'gzip',
                                                'gz_size': 1, 'gz_sha256': file_sha(pinned + '/engine.db.gz')}}}, handle)
-        legacy = folder + '/20261102T000000Z-' + '2' * 12
+        legacy = folder + '/20261102T000000Z-' + '2' * 12                 # 예전 원본(v1) 사본: verify-copy 의 manifest 모양
         os.makedirs(legacy)
         open(legacy + '/engine.db', 'w').close()
+        with open(legacy + '/manifest.json', 'w') as handle:
+            json.dump({'engine.db': {'size': 0, 'sha256': hashlib.sha256(b'').hexdigest()}}, handle)
         done = self.host.deploy(C1)
         self.assertEqual(done.returncode, 0, done.stdout.decode()[-3000:])
         names = sorted(os.listdir(folder))

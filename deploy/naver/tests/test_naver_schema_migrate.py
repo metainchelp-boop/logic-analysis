@@ -416,8 +416,8 @@ class HostHelperTest(unittest.TestCase):
         path = os.path.join(folder, name)
         os.makedirs(path)
         open(os.path.join(path, 'engine.db'), 'wb').close()
-        with open(os.path.join(path, 'manifest.json'), 'w') as handle:
-            json.dump({}, handle)
+        with open(os.path.join(path, 'manifest.json'), 'w') as handle:   # verify-copy 가 남기는 v1 manifest 모양
+            json.dump({'engine.db': {'size': 0, 'sha256': hashlib.sha256(b'').hexdigest()}}, handle)
 
     def test_pinned_v2_survives_prune_and_unpinned_goes(self):
         folder = os.path.join(self.root, 'db')
