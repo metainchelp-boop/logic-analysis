@@ -1123,6 +1123,34 @@ class DeployScriptTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             helper['partial_prune'](folder)
         self.assertEqual(os.listdir(folder), [new])
+        # 활성 이관 pin(released 아님)이 같은 run·copy_dir 를 가리키면 manifest 가 깨져 있어도 지우지 않는다. released 면 정리.
+        pins = helper['ROOT'] + helper['MIG_PINS']
+        os.makedirs(pins, exist_ok=True)
+        for state in ('bound-gz', 'released'):
+            for retry in ('partial_prune', 'backup_prune'):
+                with self.subTest(pin=state, retry=retry):
+                    folder, name = case('same_inode')
+                    target = os.path.join(folder, name)
+                    for item in os.listdir(target):
+                        os.unlink(os.path.join(target, item))
+                    import gzip as _gzip
+                    with open(os.path.join(target, 'engine.db.gz'), 'wb') as handle:
+                        handle.write(_gzip.compress(b'migration raw', mtime=0))
+                    with open(os.path.join(target, 'manifest.json'), 'w') as handle:
+                        handle.write('{"version": 2,')                   # manifest JSON 만 깨짐
+                    with open(os.path.join(pins, stem + '.json'), 'w') as handle:
+                        json.dump({'state': state, 'run': stem, 'copy_dir': '/var/backups/metainc/naver-deploy-db/' + stem}, handle)
+                    before = sorted(os.listdir(folder))
+                    call = (lambda: helper[retry](folder)) if retry == 'partial_prune' else (lambda: helper[retry](folder, '1'))
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        if state == 'bound-gz':
+                            with self.assertRaises(helper['Refuse']):
+                                call()
+                            self.assertEqual(sorted(os.listdir(folder)), before)
+                        else:
+                            call()
+                            self.assertEqual(os.listdir(folder), [new])
+        shutil.rmtree(pins)
         folder = tempfile.mkdtemp()                                       # 이관이 남긴 다른 이름(.archive-failed)은 짝으로 보지 않는다
         self.addCleanup(shutil.rmtree, folder)
         old_v1 = json.dumps({'engine.db': {'size': 3, 'sha256': hashlib.sha256(b'old').hexdigest()}}).encode()

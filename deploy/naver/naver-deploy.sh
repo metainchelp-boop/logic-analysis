@@ -888,6 +888,8 @@ def backup_entries(root_fd):
                     fail('BACKUP_SAFETY: 정리 중 폴더 %s 의 정체성이 기록과 다릅니다' % name)
                 if same_stem_twin(listing, deleting[1], name):
                     fail('BACKUP_SAFETY: 정리 중 폴더 %s 와 같은 이름의 다른 사본 폴더가 있습니다' % name)
+                if deleting[1] in active_pin_copy_names():
+                    fail('BACKUP_SAFETY: 정리 중 폴더 %s 를 활성 이관 pin 이 가리킵니다' % name)
             sizes = {}
             for item in items:
                 child = os.stat(item, dir_fd=fd, follow_symlinks=False)
@@ -926,6 +928,31 @@ def backup_entries(root_fd):
             os.close(fd)
         found[name] = (info.st_dev, info.st_ino, pinned)
     return found
+
+
+def active_pin_copy_names():
+    """released 가 아닌 이관 pin 이 가리키는 사본 이름(pin 파일 이름·run·copy_dir 끝 이름).
+    pin 폴더나 pin 을 읽을 수 없으면 보호를 조용히 빼지 않고 거부한다(정리 중 폴더를 마저 지울 때만 부른다)."""
+    names = set()
+    folder = ROOT + MIG_PINS
+    if not os.path.lexists(folder):
+        return names
+    if os.path.islink(folder) or not os.path.isdir(folder):
+        fail('BACKUP_SAFETY: pin 폴더가 실제 폴더가 아닙니다')
+    for item in sorted(os.listdir(folder)):
+        path = os.path.join(folder, item)
+        if not re.fullmatch(r'[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}\.json', item) or os.path.islink(path) or not os.path.isfile(path):
+            fail('BACKUP_SAFETY: pin 폴더에 예상하지 못한 항목 %s' % item)
+        value = load_json(path, None)
+        if not isinstance(value, dict) or value.get('state') not in PIN_STATES:
+            fail('BACKUP_SAFETY: pin 상태 이상 %s' % item)
+        if value['state'] == 'released':
+            continue
+        names.add(item[:-5])
+        for key in ('run', 'copy_dir'):
+            if isinstance(value.get(key), str) and value[key]:
+                names.add(os.path.basename(value[key].rstrip('/')))
+    return names
 
 
 def same_stem_twin(listing, stem, own):
