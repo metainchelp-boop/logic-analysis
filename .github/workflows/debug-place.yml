@@ -3082,3 +3082,33 @@ jobs:
             except Exception as e:
                 print(f"  받기 실패: {type(e).__name__} {e if type(e).__name__ == 'LinkFetchError' else ''}")
             PYM
+            echo
+            echo "== [N] #387 04:20 정렬 뒤 보호 표 (읽기 전용 · 업체 번호·이름 미출력 · 저장 안 함) =="
+            docker exec -i logic-analysis python3 - <<'PYN' || echo "  ⚠️ [N] 실행 실패"
+            import os, sys, json, sqlite3
+            sys.path.insert(0, "/app")
+            DB = os.environ.get("DB_PATH", "/app/data/logic_data.db")
+            con = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=15)
+            names = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('erp_linked_clients','erp_link_sync')")}
+            print(f"  보호 표 {len(names)}개 있음: {sorted(names)}")
+            if "erp_link_sync" in names:
+                row = con.execute("SELECT synced_at, linked_count, pending_remove, pending_since FROM erp_link_sync WHERE id = 1").fetchone()
+                if row:
+                    pend = json.loads(row[2]) if row[2] else {}
+                    print(f"  마지막 반영(KST) {row[0]} · 기록 곳 수 {row[1]} · 보류 {len(pend)}개 · 가장 오래된 보류 {row[3] or '-'}")
+            if "erp_linked_clients" in names:
+                n, mn, mx = con.execute("SELECT COUNT(*), MIN(seen_at), MAX(seen_at) FROM erp_linked_clients").fetchone()
+                print(f"  보호 표 행 수 {n} · 기록 시각 범위 {mn} ~ {mx}")
+            try:
+                import erp_link_guard as g
+                items = g._default_fetch()
+                ids = g.ids_from_items(items)
+                print(f"  지금 전산 응답: 줄 {len(items)} · 유효 고유 번호 {len(ids)}")
+                if "erp_linked_clients" in names:
+                    stored = {r[0] for r in con.execute("SELECT client_id FROM erp_linked_clients")}
+                    print(f"  지금 응답에 있는데 표에 없음 {len(ids - stored)} · 표에 있는데 지금 응답에 없음 {len(stored - ids)}")
+            except Exception as e:
+                print(f"  지금 전산 응답 받기 실패: {type(e).__name__}")
+            PYN
+            ST=$(docker inspect -f '{{.State.StartedAt}}' logic-analysis)
+            echo "  컨테이너 기동 $ST · 그 뒤 로그: 담당자 정렬 $(docker logs --since "$ST" logic-analysis 2>&1 | grep -c '보고서 담당자 정렬' || true)줄 · 연결 목록 $(docker logs --since "$ST" logic-analysis 2>&1 | grep -c '전산 연결 목록' || true)줄 · 온전하지 않음 경고 $(docker logs --since "$ST" logic-analysis 2>&1 | grep -c '온전하지 않' || true)줄 · 오류 $(docker logs --since "$ST" logic-analysis 2>&1 | grep -cE ' 500 |Traceback|KeyError' || true)줄"
