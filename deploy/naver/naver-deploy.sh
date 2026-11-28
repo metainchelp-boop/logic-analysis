@@ -933,7 +933,7 @@ def backup_entries(root_fd):
 def active_pin_copy_names():
     """released 가 아닌 이관 pin 이 가리키는 사본 이름(pin 파일 이름·run·copy_dir 끝 이름).
     pin 폴더나 pin 을 읽을 수 없으면 보호를 조용히 빼지 않고 거부한다(지울 완성 사본·정리 중 폴더가 있을 때만 부른다).
-    pin 폴더는 배포 끝 이미지 정리(prune_list → pinned_rollback)도 같은 엄격함으로 읽는다."""
+    pin 폴더는 배포 끝 이미지 정리(prune_list → pinned_rollback)도 읽는다(그쪽은 lexists 로 없음을 판단)."""
     names = set()
     folder = ROOT + MIG_PINS
     try:
