@@ -1076,13 +1076,62 @@ class DeployScriptTest(unittest.TestCase):
                 with mock.patch.object(helper['os'], 'unlink', interrupted), contextlib.redirect_stdout(io.StringIO()), \
                         self.assertRaises(OSError):
                     helper['backup_prune'](folder, '1')
-                self.assertEqual(sorted(os.listdir(folder)), [old + '.deleting', new])
-                self.assertEqual(len(os.listdir(os.path.join(folder, old + '.deleting'))), 2)   # 하나만 지워진 채 멈춤
+                ino = os.stat(os.path.join(folder, old)).st_ino if os.path.exists(os.path.join(folder, old)) else None
+                left = sorted(os.listdir(folder))
+                self.assertEqual(len(left), 2)
+                self.assertEqual(left[1], new)
+                self.assertRegex(left[0], r'^' + old + r'\.deleting-[0-9]+$')                 # 정리 직전 inode 를 이름에 박음
+                self.assertIsNone(ino)
+                self.assertEqual(int(left[0].rsplit('-', 1)[1]), os.stat(os.path.join(folder, left[0])).st_ino)
+                self.assertEqual(len(os.listdir(os.path.join(folder, left[0]))), 2)            # 하나만 지워진 채 멈춤
                 with contextlib.redirect_stdout(io.StringIO()):
                     helper[retry](folder) if retry == 'partial_prune' else helper[retry](folder, '1')
                 self.assertEqual(os.listdir(folder), [new])
                 with open(os.path.join(folder, new, 'engine.db'), 'rb') as handle:
                     self.assertEqual(handle.read(), b'new')
+
+    def test_deleting_folder_resumed_only_for_same_inode_without_pin_or_twin(self):
+        # .deleting-<inode> 는 이름의 inode 가 실제와 같고, pin 된 v2 가 아니며, 같은 시각-커밋의 다른 폴더가 없을 때만 마저 지운다.
+        helper = self.helper_namespace()
+        v1 = json.dumps({'engine.db': {'size': 3, 'sha256': hashlib.sha256(b'new').hexdigest()}}).encode()
+        stem, new = '20261001T000000Z-aaaaaaaaaaaa', '20261002T000000Z-bbbbbbbbbbbb'
+
+        def case(kind):
+            folder = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, folder)
+            self.write_children(os.path.join(folder, new), {'engine.db': b'new', 'manifest.json': v1})
+            children = {'engine.db': b'old'}
+            if kind == 'pinned_v2':
+                children = self.v2_children(helper, actual=b'x', declared_gz_size=1)
+            staging = os.path.join(folder, 'staging')
+            self.write_children(staging, children)
+            ino = os.stat(staging).st_ino
+            name = '%s.deleting-%d' % (stem, ino + 1 if kind == 'other_inode' else ino)
+            os.rename(staging, os.path.join(folder, name))
+            if kind == 'twin':
+                self.write_children(os.path.join(folder, stem), {'engine.db': b'new', 'manifest.json': v1})
+            return folder, name
+        for kind in ('other_inode', 'pinned_v2', 'twin'):
+            for retry in ('partial_prune', 'backup_prune'):
+                with self.subTest(kind=kind, retry=retry):
+                    folder, name = case(kind)
+                    before = sorted(os.listdir(folder))
+                    with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(helper['Refuse']):
+                        helper[retry](folder) if retry == 'partial_prune' else helper[retry](folder, '1')
+                    self.assertEqual(sorted(os.listdir(folder)), before)
+        folder, name = case('same_inode')                                # 대조군: 같은 inode·pin 없음·짝 없음이면 마저 지운다
+        with contextlib.redirect_stdout(io.StringIO()):
+            helper['partial_prune'](folder)
+        self.assertEqual(os.listdir(folder), [new])
+        folder = tempfile.mkdtemp()                                       # 이관이 남긴 다른 이름(.archive-failed)은 짝으로 보지 않는다
+        self.addCleanup(shutil.rmtree, folder)
+        old_v1 = json.dumps({'engine.db': {'size': 3, 'sha256': hashlib.sha256(b'old').hexdigest()}}).encode()
+        self.write_children(os.path.join(folder, stem), {'engine.db': b'old', 'manifest.json': old_v1})
+        self.write_children(os.path.join(folder, stem + '.archive-failed'), {'engine.db.gz': b'x'})
+        self.write_children(os.path.join(folder, new), {'engine.db': b'new', 'manifest.json': v1})
+        with contextlib.redirect_stdout(io.StringIO()):
+            helper['backup_prune'](folder, '1')
+        self.assertEqual(sorted(os.listdir(folder)), sorted([stem + '.archive-failed', new]))
 
     def make_v3_copy(self, helper, folder, name, deadline=None):
         data = self.host.root + '/var/lib/metainc/naver-engine'

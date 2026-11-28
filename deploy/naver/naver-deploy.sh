@@ -585,7 +585,8 @@ def same_size(first, second):
 # ── 정지 상태 DB 사본: 크기·sha256 검증 후에만 직전 사본을 지운다(보관 1벌) ─────────────
 PARTIAL_DIR_NAME = re.compile(r'[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}\.partial\Z')
 COPYING_DIR_NAME = re.compile(r'[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}\.copying\Z')   # 일반 배포 압축 사본을 만드는 중
-DELETING_DIR_NAME = re.compile(r'[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}\.deleting\Z')  # 검사를 통과해 정리하기로 한 완성 사본(지우는 중)
+# 검사를 통과해 정리하기로 한 완성 사본(지우는 중). 이름 끝에 정리 직전 inode 를 박아, 같은 폴더일 때만 다음 실행이 마저 지운다.
+DELETING_DIR_NAME = re.compile(r'([0-9]{8}T[0-9]{6}Z-[0-9a-f]{12})\.deleting-([0-9]{1,20})\Z')
 
 
 def file_sha(path):
@@ -863,7 +864,8 @@ def backup_entries(root_fd):
     gzip 자식이 있는 완성 사본은 엄격한 v2 manifest 여야 한다. 돌려주는 값: 이름 → (dev, ino, pinned)."""
     root = os.fstat(root_fd)
     found = {}
-    for name in sorted(os.listdir(root_fd)):
+    listing = os.listdir(root_fd)
+    for name in sorted(listing):
         if not (BACKUP_DIR_NAME.match(name) or PARTIAL_DIR_NAME.match(name) or COPYING_DIR_NAME.match(name)
                 or DELETING_DIR_NAME.match(name)):
             continue
@@ -879,13 +881,27 @@ def backup_entries(root_fd):
             items = os.listdir(fd)
             partial = bool(PARTIAL_DIR_NAME.match(name))
             copying = bool(COPYING_DIR_NAME.match(name))
+            deleting = DELETING_DIR_NAME.match(name)
+            if deleting:
+                # 정리 중 폴더는 이름에 박은 inode 와 같고, 같은 시각-커밋의 다른 폴더가 없을 때만 마저 지울 수 있다.
+                if int(deleting[2]) != info.st_ino:
+                    fail('BACKUP_SAFETY: 정리 중 폴더 %s 의 정체성이 기록과 다릅니다' % name)
+                if same_stem_twin(listing, deleting[1], name):
+                    fail('BACKUP_SAFETY: 정리 중 폴더 %s 와 같은 이름의 다른 사본 폴더가 있습니다' % name)
             sizes = {}
             for item in items:
                 child = os.stat(item, dir_fd=fd, follow_symlinks=False)
                 if not stat.S_ISREG(child.st_mode) or not child_allowed(item, partial, copying):
                     fail('BACKUP_SAFETY: 사본 폴더 %s 에 예상하지 못한 항목이 있습니다' % name)
                 sizes[item] = child.st_size
-            if not partial and not copying and not DELETING_DIR_NAME.match(name):
+            if deleting and 'manifest.json' in items:
+                try:
+                    value = manifest_v2(json.loads(read_small_child(fd, 'manifest.json')))
+                except ValueError:
+                    value = None
+                if value is not None and value['pinned']:
+                    fail('BACKUP_SAFETY: 정리 중 폴더 %s 에 pin 된 이관 사본이 있습니다' % name)
+            if not partial and not copying and not deleting:
                 # 완성 폴더는 형식마다 양성으로 확인한다: v3(배포 gzip)·v2(이관 gzip)·v1(예전 원본) 중 하나와 정확히
                 # 맞아야 한다. manifest 가 없거나 읽을 수 없거나 어느 형식과도 맞지 않으면 아무것도 지우지 않고 멈춘다.
                 if 'manifest.json' not in items:
@@ -912,21 +928,26 @@ def backup_entries(root_fd):
     return found
 
 
+def same_stem_twin(listing, stem, own):
+    """listing 안에 stem 과 같은 시각-커밋을 쓰는 이 도구의 다른 사본 폴더(완성·.partial·.copying·.deleting-)가 있는가.
+    이관이 남기는 다른 이름(.archive-failed 등)은 세지 않는다."""
+    return any(other != own and (other == stem or (other.startswith(stem + '.') and (
+        PARTIAL_DIR_NAME.match(other) or COPYING_DIR_NAME.match(other) or DELETING_DIR_NAME.match(other))))
+        for other in listing)
+
+
 def remove_backup_entry(root_fd, name, identity):
     """root_fd 기준 상대 경로로만 지운다. 링크를 따르지 않고, 정체성이 다르면 아무것도 지우지 않는다.
-    완성 사본은 먼저 이름.deleting 으로 바꾸고 사본 폴더를 fsync 한다 — 지우다 멈춰도 다음 실행(partial-prune·backup-prune)이
+    완성 사본은 먼저 이름.deleting-<inode> 로 바꾸고 사본 폴더를 fsync 한다 — 지우다 멈춰도 다음 실행(partial-prune·backup-prune)이
     그 폴더만 마저 지운다(형식 검사는 완성 이름에만 적용)."""
     identity = tuple(identity[:2])
     if BACKUP_DIR_NAME.match(name):
         info = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
         if (info.st_dev, info.st_ino) != identity or not stat.S_ISDIR(info.st_mode):
             fail('BACKUP_SAFETY: 지우기 직전 사본 폴더가 바뀌었습니다 %s' % name)
-        target = name + '.deleting'
-        try:
-            os.stat(target, dir_fd=root_fd, follow_symlinks=False)
-            fail('BACKUP_SAFETY: 정리 중 이름 %s 이 이미 있습니다' % target)
-        except FileNotFoundError:
-            pass
+        if same_stem_twin(os.listdir(root_fd), name, name):
+            fail('BACKUP_SAFETY: %s 와 같은 이름의 다른 사본 폴더가 있습니다' % name)
+        target = '%s.deleting-%d' % (name, info.st_ino)
         os.rename(name, target, src_dir_fd=root_fd, dst_dir_fd=root_fd)
         os.fsync(root_fd)
         name = target
