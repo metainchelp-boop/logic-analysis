@@ -3068,3 +3068,17 @@ jobs:
             echo "  -- 배포 뒤 앱 오류 줄 수(500 · Traceback) · 삭제 보호 로그 줄 수 --"
             ST=$(docker inspect -f '{{.State.StartedAt}}' logic-analysis)
             echo "    오류 $(docker logs --since "$ST" logic-analysis 2>&1 | grep -cE ' 500 |Traceback|KeyError' || true) · 전산 연결 목록 로그 $(docker logs --since "$ST" logic-analysis 2>&1 | grep -c '전산 연결 목록' || true)"
+            echo
+            echo "== [M] #387 삭제 판정이 쓰는 전산 연결 목록 받기 (읽기 전용 · 키 값·업체 번호 미출력 · 저장 안 함) =="
+            docker exec -i logic-analysis python3 - <<'PYM' || echo "  ⚠️ [M] 실행 실패"
+            import os, sys, time
+            sys.path.insert(0, "/app")
+            print("  전산 접속 키:", "있음" if os.getenv("ERP_AD_SYNC_API_KEY") else "없음")
+            try:
+                import erp_link_guard as g
+                t = time.time()
+                items = g._default_fetch()
+                print(f"  받기 성공 · 온전함 · 연결 {len(items)}곳 · {round(time.time() - t, 2)}초")
+            except Exception as e:
+                print(f"  받기 실패: {type(e).__name__} {e if type(e).__name__ == 'LinkFetchError' else ''}")
+            PYM
