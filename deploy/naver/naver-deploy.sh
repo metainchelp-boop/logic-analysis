@@ -585,6 +585,7 @@ def same_size(first, second):
 # ── 정지 상태 DB 사본: 크기·sha256 검증 후에만 직전 사본을 지운다(보관 1벌) ─────────────
 PARTIAL_DIR_NAME = re.compile(r'[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}\.partial\Z')
 COPYING_DIR_NAME = re.compile(r'[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}\.copying\Z')   # 일반 배포 압축 사본을 만드는 중
+DELETING_DIR_NAME = re.compile(r'[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}\.deleting\Z')  # 검사를 통과해 정리하기로 한 완성 사본(지우는 중)
 
 
 def file_sha(path):
@@ -863,7 +864,8 @@ def backup_entries(root_fd):
     root = os.fstat(root_fd)
     found = {}
     for name in sorted(os.listdir(root_fd)):
-        if not (BACKUP_DIR_NAME.match(name) or PARTIAL_DIR_NAME.match(name) or COPYING_DIR_NAME.match(name)):
+        if not (BACKUP_DIR_NAME.match(name) or PARTIAL_DIR_NAME.match(name) or COPYING_DIR_NAME.match(name)
+                or DELETING_DIR_NAME.match(name)):
             continue
         info = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
         if not stat.S_ISDIR(info.st_mode) or info.st_dev != root.st_dev:
@@ -883,7 +885,7 @@ def backup_entries(root_fd):
                 if not stat.S_ISREG(child.st_mode) or not child_allowed(item, partial, copying):
                     fail('BACKUP_SAFETY: 사본 폴더 %s 에 예상하지 못한 항목이 있습니다' % name)
                 sizes[item] = child.st_size
-            if not partial and not copying:
+            if not partial and not copying and not DELETING_DIR_NAME.match(name):
                 # 완성 폴더는 형식마다 양성으로 확인한다: v3(배포 gzip)·v2(이관 gzip)·v1(예전 원본) 중 하나와 정확히
                 # 맞아야 한다. manifest 가 없거나 읽을 수 없거나 어느 형식과도 맞지 않으면 아무것도 지우지 않고 멈춘다.
                 if 'manifest.json' not in items:
@@ -899,6 +901,8 @@ def backup_entries(root_fd):
                             sizes[n + '.gz'] != entry['gz_size'] for n, entry in v3['files'].items()):
                         fail('BACKUP_SAFETY: v3 사본 %s 의 자식 구성 또는 압축본 크기가 manifest 와 다릅니다' % name)
                 elif v2 is not None:
+                    if sizes['engine.db.gz'] != v2['files']['engine.db']['gz_size']:
+                        fail('BACKUP_SAFETY: v2 사본 %s 의 압축본 크기가 manifest 와 다릅니다' % name)
                     pinned = v2['pinned']
                 elif manifest_v1(value, sizes) is None:
                     fail('BACKUP_SAFETY: 완성 사본 %s 이 v1·v2·v3 어느 형식과도 맞지 않습니다' % name)
@@ -909,8 +913,23 @@ def backup_entries(root_fd):
 
 
 def remove_backup_entry(root_fd, name, identity):
-    """root_fd 기준 상대 경로로만 지운다. 링크를 따르지 않고, 정체성이 다르면 아무것도 지우지 않는다."""
+    """root_fd 기준 상대 경로로만 지운다. 링크를 따르지 않고, 정체성이 다르면 아무것도 지우지 않는다.
+    완성 사본은 먼저 이름.deleting 으로 바꾸고 사본 폴더를 fsync 한다 — 지우다 멈춰도 다음 실행(partial-prune·backup-prune)이
+    그 폴더만 마저 지운다(형식 검사는 완성 이름에만 적용)."""
     identity = tuple(identity[:2])
+    if BACKUP_DIR_NAME.match(name):
+        info = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
+        if (info.st_dev, info.st_ino) != identity or not stat.S_ISDIR(info.st_mode):
+            fail('BACKUP_SAFETY: 지우기 직전 사본 폴더가 바뀌었습니다 %s' % name)
+        target = name + '.deleting'
+        try:
+            os.stat(target, dir_fd=root_fd, follow_symlinks=False)
+            fail('BACKUP_SAFETY: 정리 중 이름 %s 이 이미 있습니다' % target)
+        except FileNotFoundError:
+            pass
+        os.rename(name, target, src_dir_fd=root_fd, dst_dir_fd=root_fd)
+        os.fsync(root_fd)
+        name = target
     fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
     try:
         opened = os.fstat(fd)
@@ -948,6 +967,10 @@ def backup_prune(folder, keep, expect=None, manifest_sha=None, deadline=None):
             if not names or names[-1] != expect:
                 fail('BACKUP_SAFETY: 방금 만든 사본이 가장 새 완성 사본이 아닙니다')
             verify_v3_copy(root_fd, expect, manifest_sha, deadline)
+        for name in sorted(entries):
+            if DELETING_DIR_NAME.match(name):
+                remove_backup_entry(root_fd, name, entries[name])   # 지난 정리가 지우다 멈춘 완성 사본
+                print(name)
         for name in names[:-int(keep)] if len(names) > int(keep) else []:
             if entries[name][2]:
                 continue
@@ -990,8 +1013,8 @@ def partial_prune(folder):
     try:
         entries = backup_entries(root_fd)
         for name in sorted(entries):
-            if COPYING_DIR_NAME.match(name):
-                remove_backup_entry(root_fd, name, entries[name])   # 지난 배포가 만들다 만 압축 사본
+            if COPYING_DIR_NAME.match(name) or DELETING_DIR_NAME.match(name):
+                remove_backup_entry(root_fd, name, entries[name])   # 만들다 만 압축 사본 · 지우다 멈춘 완성 사본
                 print(name)
             elif PARTIAL_DIR_NAME.match(name):
                 fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)

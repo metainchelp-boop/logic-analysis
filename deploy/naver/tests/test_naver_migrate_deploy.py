@@ -703,7 +703,8 @@ class CodeOnlyDeployTest(unittest.TestCase):
             json.dump({'version': 2, 'schema': 21, 'source_commit': C0, 'purpose': 'pre-migration-21-22',
                        'pinned': True, 'run': '20261101T000000Z-' + '1' * 12,
                        'files': {'engine.db': {'size': 3, 'sha256': hashlib.sha256(raw).hexdigest(), 'stored': 'gzip',
-                                               'gz_size': 1, 'gz_sha256': file_sha(pinned + '/engine.db.gz')}}}, handle)
+                                               'gz_size': os.path.getsize(pinned + '/engine.db.gz'),
+                                               'gz_sha256': file_sha(pinned + '/engine.db.gz')}}}, handle)
         legacy = folder + '/20261102T000000Z-' + '2' * 12                 # 예전 원본(v1) 사본: verify-copy 의 manifest 모양
         os.makedirs(legacy)
         open(legacy + '/engine.db', 'w').close()

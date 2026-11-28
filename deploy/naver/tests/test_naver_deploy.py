@@ -1024,7 +1024,8 @@ class DeployScriptTest(unittest.TestCase):
                  'raw_without_manifest': {'engine.db': b'raw'},
                  'raw_size_differs': {'engine.db': b'raw', 'manifest.json': v1(b'raw', size=4)},
                  'raw_extra_member': {'engine.db': b'raw', 'engine.db-wal': b'w', 'manifest.json': v1(b'raw')},
-                 'versioned_raw': {'engine.db': b'raw', 'manifest.json': b'{"version": 1, "engine.db": {}}'}}
+                 'versioned_raw': {'engine.db': b'raw', 'manifest.json': b'{"version": 1, "engine.db": {}}'},
+                 'v2_gz_size_differs': self.v2_children(helper, actual=b'x', declared_gz_size=55)}
         for kind, children in cases.items():
             with self.subTest(kind), tempfile.TemporaryDirectory() as folder:
                 good = os.path.join(folder, '20261001T000000Z-aaaaaaaaaaaa')
@@ -1039,6 +1040,49 @@ class DeployScriptTest(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 helper['backup_prune'](folder, '1')
             self.assertEqual(os.listdir(folder), ['20261002T000000Z-bbbbbbbbbbbb'])
+
+    @staticmethod
+    def v2_children(helper, actual, declared_gz_size):
+        # pin 된 이관 사본(v2) 모양 — 실제 압축본 바이트(actual)와 manifest 의 gz_size 를 따로 정한다.
+        import gzip as _gzip
+        purpose = next(iter(helper['MANIFEST_PURPOSES']))
+        raw = b'migration raw'
+        packed = _gzip.compress(raw, mtime=0)
+        manifest = {'version': 2, 'schema': helper['MANIFEST_PURPOSES'][purpose], 'source_commit': 'b' * 40,
+                    'purpose': purpose, 'pinned': True, 'run': '20261002T000000Z-bbbbbbbbbbbb',
+                    'files': {'engine.db': {'size': len(raw), 'sha256': hashlib.sha256(raw).hexdigest(), 'stored': 'gzip',
+                                            'gz_size': declared_gz_size, 'gz_sha256': hashlib.sha256(packed).hexdigest()}}}
+        return {'engine.db.gz': actual, 'manifest.json': json.dumps(manifest).encode()}
+
+    def test_interrupted_prune_of_completed_copy_is_finished_next_time(self):
+        # 검사를 통과해 정리하기로 한 완성 사본은 먼저 .deleting 으로 이름을 바꾼다. 첫 unlink 직후 멈춰도
+        # 다음 partial-prune(배포)·backup-prune(이관 경로)이 그 폴더만 마저 지운다.
+        helper = self.helper_namespace()
+        v1 = lambda body: json.dumps({'engine.db': {'size': len(body), 'sha256': hashlib.sha256(body).hexdigest()},
+                                      'engine.db-wal': {'size': 1, 'sha256': hashlib.sha256(b'w').hexdigest()}}).encode()
+        old, new = '20261001T000000Z-aaaaaaaaaaaa', '20261002T000000Z-bbbbbbbbbbbb'
+        for retry in ('partial_prune', 'backup_prune'):
+            with self.subTest(retry), tempfile.TemporaryDirectory() as folder:
+                for name, body in ((old, b'old'), (new, b'new')):
+                    self.write_children(os.path.join(folder, name),
+                                        {'engine.db': body, 'engine.db-wal': b'w', 'manifest.json': v1(body)})
+                real, calls = os.unlink, []
+
+                def interrupted(path, *args, **kwargs):
+                    calls.append(path)
+                    if len(calls) == 2:
+                        raise OSError(5, 'injected stop after first unlink')
+                    return real(path, *args, **kwargs)
+                with mock.patch.object(helper['os'], 'unlink', interrupted), contextlib.redirect_stdout(io.StringIO()), \
+                        self.assertRaises(OSError):
+                    helper['backup_prune'](folder, '1')
+                self.assertEqual(sorted(os.listdir(folder)), [old + '.deleting', new])
+                self.assertEqual(len(os.listdir(os.path.join(folder, old + '.deleting'))), 2)   # 하나만 지워진 채 멈춤
+                with contextlib.redirect_stdout(io.StringIO()):
+                    helper[retry](folder) if retry == 'partial_prune' else helper[retry](folder, '1')
+                self.assertEqual(os.listdir(folder), [new])
+                with open(os.path.join(folder, new, 'engine.db'), 'rb') as handle:
+                    self.assertEqual(handle.read(), b'new')
 
     def make_v3_copy(self, helper, folder, name, deadline=None):
         data = self.host.root + '/var/lib/metainc/naver-engine'

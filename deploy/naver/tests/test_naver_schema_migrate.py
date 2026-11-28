@@ -406,7 +406,7 @@ class HostHelperTest(unittest.TestCase):
         manifest = {'version': 2, 'schema': 21, 'source_commit': 'a' * 40, 'purpose': 'pre-migration-21-22',
                     'pinned': pinned, 'run': name,
                     'files': {'engine.db': {'size': len(raw), 'sha256': hashlib.sha256(raw).hexdigest(),
-                                            'stored': 'gzip', 'gz_size': 1,
+                                            'stored': 'gzip', 'gz_size': os.path.getsize(os.path.join(path, 'engine.db.gz')),
                                             'gz_sha256': file_sha(os.path.join(path, 'engine.db.gz'))}}}
         with open(os.path.join(path, 'manifest.json'), 'w') as handle:
             json.dump(manifest, handle)
