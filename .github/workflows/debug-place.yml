@@ -3112,3 +3112,24 @@ jobs:
             PYN
             ST=$(docker inspect -f '{{.State.StartedAt}}' logic-analysis)
             echo "  컨테이너 기동 $ST · 그 뒤 로그: 담당자 정렬 $(docker logs --since "$ST" logic-analysis 2>&1 | grep -c '보고서 담당자 정렬' || true)줄 · 연결 목록 $(docker logs --since "$ST" logic-analysis 2>&1 | grep -c '전산 연결 목록' || true)줄 · 온전하지 않음 경고 $(docker logs --since "$ST" logic-analysis 2>&1 | grep -c '온전하지 않' || true)줄 · 오류 $(docker logs --since "$ST" logic-analysis 2>&1 | grep -cE ' 500 |Traceback|KeyError' || true)줄"
+            echo
+            echo "== [O] #387 운영 판정 — 연결 업체 1곳 · 연결 안 된 업체 1곳 (읽기 전용 · 번호·이름 미출력 · 저장 안 함) =="
+            docker exec -i logic-analysis python3 - <<'PYO' || echo "  ⚠️ [O] 실행 실패"
+            import os, sys, sqlite3
+            sys.path.insert(0, "/app")
+            import erp_link_guard as g
+            DB = os.environ.get("DB_PATH", "/app/data/logic_data.db")
+            con = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=15)
+            linked = g.ids_from_items(g._default_fetch())
+            rows = [r[0] for r in con.execute("SELECT id FROM clients ORDER BY id")]
+            a = next((i for i in rows if i in linked), None)
+            b = next((i for i in reversed(rows) if i not in linked), None)
+            print(f"  로직분석 업체 {len(rows)}곳 중 전산 연결 {sum(1 for i in rows if i in linked)}곳")
+            for tag, cid in (("연결 업체", a), ("연결 안 된 업체", b)):
+                if cid is None:
+                    print(f"  {tag}: 고를 업체 없음"); continue
+                st, known = g.link_status(con, [cid], save=False)
+                print(f"  {tag}: 판정 {'막음(연결)' if st else '허용(연결 아님)'} · 전산 확인 {known}")
+            names = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('erp_linked_clients','erp_link_sync')")}
+            print(f"  판정 뒤 보호 표 {len(names)}개(0 이어야 정상 — 미리보기 판정은 아무것도 만들지 않음)")
+            PYO
