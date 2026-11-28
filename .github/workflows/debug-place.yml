@@ -3133,3 +3133,17 @@ jobs:
             names = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('erp_linked_clients','erp_link_sync')")}
             print(f"  판정 뒤 보호 표 {len(names)}개(0 이어야 정상 — 미리보기 판정은 아무것도 만들지 않음)")
             PYO
+            echo
+            echo "== [P] #389 배포 반영 — 경쟁사 칸 ✕ 오류 알림 (읽기 전용) =="
+            docker inspect -f '  컨테이너 기동 {{.State.StartedAt}} · 재시작 {{.RestartCount}}' logic-analysis
+            BJ=/root/logic-analysis-deploy/frontend/dist/bundle.json
+            APPF=$(python3 -c "import json;d=json.load(open('$BJ'));print(d.get('file') or d.get('bundle') or '')" 2>/dev/null)
+            echo "  묶음 파일 $APPF"
+            python3 - "/root/logic-analysis-deploy/frontend/dist/$APPF" <<'PYP' || echo "  ⚠️ 묶음 읽기 실패"
+            import sys
+            s = open(sys.argv[1], encoding="utf-8").read()
+            for t in ("를 삭제하지 못했어요. 잠시 후 다시 시도해 주세요.", "if (!(res && res.success))", "toast.error((res && res.detail)"):
+                print(f"    {t[:30]}… {s.count(t)}")
+            PYP
+            ST=$(docker inspect -f '{{.State.StartedAt}}' logic-analysis)
+            echo "  배포 뒤 오류(500·Traceback) $(docker logs --since "$ST" logic-analysis 2>&1 | grep -cE ' 500 |Traceback|KeyError' || true)줄"
