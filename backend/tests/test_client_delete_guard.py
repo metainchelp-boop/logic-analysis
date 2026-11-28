@@ -945,6 +945,15 @@ ok(src.count("prev.req === req") == 1 and src.count("prev.req === d.req") == 1 a
 ok("d.erp_known === false" in src and "지금은 지울 수 없어요" in src and "!d.data.erp_known" in src,
    "전산 확인을 못 하면 「지금은 지울 수 없어요」 · 삭제 버튼 없음")
 ok("'확인 못함'" in src, "건수를 못 세면 「확인 못함」")
+# 경쟁사 칸 ✕ — 서버가 막으면(409) 「삭제됨」 대신 서버 이유를 오류로(2026-11-29 운영 검수 · 교차검증 재현)
+csrc = open(os.path.join(HERE, "..", "..", "frontend", "js", "components", "CompetitorCompareSection.jsx"), encoding="utf-8").read()
+_h = csrc[csrc.index("var handleDeleteCompetitor"):csrc.index("/* ── 비교 계산")]
+_i_chk, _i_ok = _h.find("if (!(res && res.success))"), _h.find("toast.success(")
+ok(_i_chk != -1 and _i_ok != -1 and _i_chk < _i_ok and "toast.error((res && res.detail)" in _h and _h.count("return;") >= 1,
+   "경쟁사 삭제 — 성공일 때만 「삭제됨」 · 막히면 서버 이유를 오류로(연결 경쟁사인데 「삭제됨」으로 알리던 것)")
+_after = _h[_i_ok:]
+ok("setSelectedId(null)" in _after and "loadCompetitors()" in _after and "setSelectedId(null)" not in _h[:_i_ok],
+   "경쟁사 삭제 — 선택 초기화 · 목록 갱신도 성공일 때만")
 import json   # noqa: E402
 bj = json.load(open(os.path.join(HERE, "..", "..", "frontend", "dist", "bundle.json"), encoding="utf-8"))
 bundle = open(os.path.join(HERE, "..", "..", "frontend", "dist", bj.get("file") or bj.get("bundle") or ""), encoding="utf-8").read() \
