@@ -1150,6 +1150,33 @@ class DeployScriptTest(unittest.TestCase):
                         else:
                             call()
                             self.assertEqual(os.listdir(folder), [new])
+        # pin 폴더를 확인하다 EIO·ENOTDIR 가 나면 없는 것으로 보지 않고 거부한다. 정말 없을 때(absent)만 정리.
+        import errno as _errno
+        real_lstat = os.lstat
+        for injected in (_errno.EIO, _errno.ENOTDIR, None):
+            for retry in ('partial_prune', 'backup_prune'):
+                with self.subTest(pin_lstat=injected, retry=retry):
+                    folder, name = case('same_inode')
+                    with open(os.path.join(pins, stem + '.json'), 'w') as handle:
+                        json.dump({'state': 'bound-gz', 'run': stem}, handle)
+                    if injected is None:
+                        shutil.rmtree(pins)
+
+                    def failing(path, *args, **kwargs):
+                        if injected is not None and os.fspath(path) == pins:
+                            raise OSError(injected, os.strerror(injected))
+                        return real_lstat(path, *args, **kwargs)
+                    before = sorted(os.listdir(folder))
+                    call = (lambda: helper[retry](folder)) if retry == 'partial_prune' else (lambda: helper[retry](folder, '1'))
+                    with mock.patch.object(helper['os'], 'lstat', failing), contextlib.redirect_stdout(io.StringIO()):
+                        if injected is not None:
+                            with self.assertRaises(helper['Refuse']):
+                                call()
+                            self.assertEqual(sorted(os.listdir(folder)), before)
+                        else:
+                            call()
+                            self.assertEqual(os.listdir(folder), [new])
+                    os.makedirs(pins, exist_ok=True)
         shutil.rmtree(pins)
         folder = tempfile.mkdtemp()                                       # 이관이 남긴 다른 이름(.archive-failed)은 짝으로 보지 않는다
         self.addCleanup(shutil.rmtree, folder)
@@ -1160,6 +1187,33 @@ class DeployScriptTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             helper['backup_prune'](folder, '1')
         self.assertEqual(sorted(os.listdir(folder)), sorted([stem + '.archive-failed', new]))
+
+    def test_completed_copy_named_by_active_pin_is_kept_even_if_manifest_unpinned(self):
+        # migrate-accept 는 manifest 를 pinned false 로 바꾼 뒤 pin 을 released 로 쓴다. 그 사이 중단이면 공용 정리가 지우지 않는다.
+        helper = self.helper_namespace()
+        pins = helper['ROOT'] + helper['MIG_PINS']
+        run, new = '20261001T000000Z-aaaaaaaaaaaa', '20261002T000000Z-bbbbbbbbbbbb'
+        v1 = json.dumps({'engine.db': {'size': 3, 'sha256': hashlib.sha256(b'new').hexdigest()}}).encode()
+        import gzip as _gzip
+        packed = _gzip.compress(b'migration raw', mtime=0)
+        for state in ('bound-gz', 'released'):
+            with self.subTest(pin=state):
+                folder = tempfile.mkdtemp()
+                self.addCleanup(shutil.rmtree, folder)
+                children = self.v2_children(helper, actual=packed, declared_gz_size=len(packed))
+                value = json.loads(children['manifest.json'])
+                value.update(pinned=False, run=run)
+                children['manifest.json'] = json.dumps(value).encode()
+                self.write_children(os.path.join(folder, run), children)
+                self.write_children(os.path.join(folder, new), {'engine.db': b'new', 'manifest.json': v1})
+                os.makedirs(pins, exist_ok=True)
+                with open(os.path.join(pins, run + '.json'), 'w') as handle:
+                    json.dump({'state': state, 'run': run, 'copy_dir': '/var/backups/metainc/naver-deploy-db/' + run}, handle)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    helper['backup_prune'](folder, '1')
+                expected = sorted([run, new]) if state == 'bound-gz' else [new]
+                self.assertEqual(sorted(os.listdir(folder)), expected)
+                shutil.rmtree(pins)
 
     def make_v3_copy(self, helper, folder, name, deadline=None):
         data = self.host.root + '/var/lib/metainc/naver-engine'

@@ -932,18 +932,31 @@ def backup_entries(root_fd):
 
 def active_pin_copy_names():
     """released 가 아닌 이관 pin 이 가리키는 사본 이름(pin 파일 이름·run·copy_dir 끝 이름).
-    pin 폴더나 pin 을 읽을 수 없으면 보호를 조용히 빼지 않고 거부한다(정리 중 폴더를 마저 지울 때만 부른다)."""
+    pin 폴더나 pin 을 읽을 수 없으면 보호를 조용히 빼지 않고 거부한다(지울 완성 사본·정리 중 폴더가 있을 때만 부른다).
+    pin 폴더는 배포 끝 이미지 정리(prune_list → pinned_rollback)도 같은 엄격함으로 읽는다."""
     names = set()
     folder = ROOT + MIG_PINS
-    if not os.path.lexists(folder):
-        return names
-    if os.path.islink(folder) or not os.path.isdir(folder):
+    try:
+        info = os.lstat(folder)
+    except FileNotFoundError:
+        return names                       # pin 폴더가 정말 없을 때만 빈 집합
+    except OSError as error:
+        fail('BACKUP_SAFETY: pin 폴더를 확인하지 못했습니다(%s)' % type(error).__name__)
+    if not stat.S_ISDIR(info.st_mode):
         fail('BACKUP_SAFETY: pin 폴더가 실제 폴더가 아닙니다')
-    for item in sorted(os.listdir(folder)):
+    try:
+        items = sorted(os.listdir(folder))
+        kinds = {item: os.lstat(os.path.join(folder, item)).st_mode for item in items}
+    except OSError as error:
+        fail('BACKUP_SAFETY: pin 폴더를 읽지 못했습니다(%s)' % type(error).__name__)
+    for item in items:
         path = os.path.join(folder, item)
-        if not re.fullmatch(r'[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}\.json', item) or os.path.islink(path) or not os.path.isfile(path):
+        if not re.fullmatch(r'[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}\.json', item) or not stat.S_ISREG(kinds[item]):
             fail('BACKUP_SAFETY: pin 폴더에 예상하지 못한 항목 %s' % item)
-        value = load_json(path, None)
+        try:
+            value = load_json(path, None)
+        except OSError as error:
+            fail('BACKUP_SAFETY: pin %s 을 읽지 못했습니다(%s)' % (item, type(error).__name__))
         if not isinstance(value, dict) or value.get('state') not in PIN_STATES:
             fail('BACKUP_SAFETY: pin 상태 이상 %s' % item)
         if value['state'] == 'released':
@@ -1019,8 +1032,12 @@ def backup_prune(folder, keep, expect=None, manifest_sha=None, deadline=None):
             if DELETING_DIR_NAME.match(name):
                 remove_backup_entry(root_fd, name, entries[name])   # 지난 정리가 지우다 멈춘 완성 사본
                 print(name)
-        for name in names[:-int(keep)] if len(names) > int(keep) else []:
-            if entries[name][2]:
+        candidates = [name for name in (names[:-int(keep)] if len(names) > int(keep) else []) if not entries[name][2]]
+        # 활성 이관 pin 이 가리키는 완성 사본은 manifest 가 pinned false 여도 남긴다(accept 가 manifest 를 먼저 바꾸고
+        # pin 을 released 로 쓰기 전 중단된 경우). 지울 후보가 있을 때만 pin 을 읽는다.
+        protected = active_pin_copy_names() if candidates else set()
+        for name in candidates:
+            if name in protected:
                 continue
             remove_backup_entry(root_fd, name, entries[name])
             print(name)
