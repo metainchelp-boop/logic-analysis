@@ -93,7 +93,7 @@ fi
 
 # ── 내부 도우미(Python 3, 표준 라이브러리만; sqlite 를 import 하지 않는다) ─────────
 PY_HELPER=$(cat <<'PYEOF'
-import contextlib, hashlib, io, json, os, re, secrets, shutil, stat, subprocess, sys, tarfile, time
+import contextlib, hashlib, io, json, os, re, secrets, shutil, stat, subprocess, sys, tarfile, time, zlib
 
 ROOT = os.environ.get('NAVER_DEPLOY_ROOT', '')
 RELEASES = '/srv/metainc/ad-deploy-staging/releases'
@@ -621,6 +621,157 @@ def verify_copy(source_dir, target_dir, *names):
             os.close(fd)
 
 
+# 일반 배포의 정지 상태 사본은 구성원마다 이름.gz 로 압축해 둔다(manifest v3). 2026-11-29 대표 결정:
+# 원본 사본(약 2.2GB)을 압축본(약 0.2~0.3GB)으로 — 서비스가 멈춘 동안 만들므로 정지 시간이 그만큼 늘어난다.
+# 이관 사본(v2, purpose pre-migration-*, engine.db.gz 하나, pinned)과는 version 으로 가른다.
+COPY_MARKER = 'copy-v3'
+COPY_GZ_LEVEL = 1
+V3_KEYS = {'version', 'purpose', 'files'}
+V3_FILE_KEYS = {'size', 'sha256', 'stored', 'gz_size', 'gz_sha256'}
+
+
+def manifest_v3(value):
+    """엄격한 v3 manifest(일반 배포 gzip 사본). 모양이 하나라도 다르면 None."""
+    if type(value) is not dict or set(value) != V3_KEYS or value['version'] != 3 or value['purpose'] != 'pre-deploy':
+        return None
+    files = value['files']
+    if type(files) is not dict or 'engine.db' not in files or not all(isinstance(n, str) and DB_NAME.match(n)
+                                                                     for n in files):
+        return None
+    for entry in files.values():
+        if (type(entry) is not dict or set(entry) != V3_FILE_KEYS or entry['stored'] != 'gzip'
+                or any(type(entry[k]) is not int or entry[k] < 0 for k in ('size', 'gz_size'))
+                or not all(isinstance(entry[k], str) and SHA_RE.match(entry[k]) for k in ('sha256', 'gz_sha256'))):
+            return None
+    return value
+
+
+def gz_copy(source_dir, target_dir, *names):
+    """엔진 정지 상태 DB 파일을 target_dir(빈 .partial 폴더) 안에 이름.gz 로 압축 복사한다.
+    읽은 바이트의 sha256·크기를 구하고, 원본을 다시 읽어 같은지·읽는 동안 바뀌지 않았는지 확인하고, 압축본을 풀어
+    같은지 확인한 뒤에만 manifest v3 를 남긴다. 하나라도 다르면 거부(부르는 쪽이 .partial 을 정리한다)."""
+    import gzip
+    if os.listdir(target_dir):
+        fail('DB_COPY: 사본 폴더가 비어 있지 않습니다')
+    marker = os.open(os.path.join(target_dir, COPY_MARKER), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    os.close(marker)
+    files = {}
+    for name in names:
+        if not DB_NAME.match(name):
+            fail('DB_COPY: 예상하지 못한 이름 %s' % name)
+        source = os.path.join(source_dir, name)
+        fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            before = os.fstat(fd)
+            if not stat.S_ISREG(before.st_mode):
+                fail('DB_COPY: 일반 파일이 아닙니다 %s' % name)
+            partial = os.path.join(target_dir, name + '.gz.partial')
+            out = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            digest, total = hashlib.sha256(), 0
+            with os.fdopen(out, 'wb') as handle:
+                with gzip.GzipFile(filename='', mode='wb', fileobj=handle, compresslevel=COPY_GZ_LEVEL, mtime=0) as zipped:
+                    while True:
+                        chunk = os.read(fd, MIB)
+                        if not chunk:
+                            break
+                        digest.update(chunk)
+                        total += len(chunk)
+                        zipped.write(chunk)
+                handle.flush()
+                os.fsync(handle.fileno())
+            after = os.fstat(fd)
+        finally:
+            os.close(fd)
+        if (after.st_size, after.st_mtime_ns) != (before.st_size, before.st_mtime_ns) or total != before.st_size:
+            fail('DB_COPY: 복사하는 동안 원본이 바뀌었습니다 %s' % name)
+        if ROOT and os.environ.get('NAVER_DEPLOY_FAKE_COPY_CORRUPT') == name:
+            with open(partial, 'r+b') as handle:   # 시험 전용: 압축본 한 바이트를 바꿔 검증 실패를 만든다
+                handle.seek(-9, os.SEEK_END)
+                byte = handle.read(1)
+                handle.seek(-9, os.SEEK_END)
+                handle.write(bytes([byte[0] ^ 0xFF]))
+        if file_sha(source) != digest.hexdigest():
+            fail('DB_COPY: 원본을 다시 읽은 sha256 이 다릅니다 %s' % name)
+        check, size = hashlib.sha256(), 0
+        try:
+            with gzip.open(partial, 'rb') as zipped:
+                while True:
+                    chunk = zipped.read(MIB)
+                    if not chunk:
+                        break
+                    check.update(chunk)
+                    size += len(chunk)
+        except (OSError, EOFError, zlib.error):
+            fail('DB_COPY: 압축본을 풀지 못했습니다 %s' % name)
+        if check.hexdigest() != digest.hexdigest() or size != total:
+            fail('DB_COPY: 압축본을 푼 내용이 원본과 다릅니다 %s' % name)
+        final = os.path.join(target_dir, name + '.gz')
+        os.rename(partial, final)
+        files[name] = {'size': total, 'sha256': digest.hexdigest(), 'stored': 'gzip',
+                       'gz_size': os.lstat(final).st_size, 'gz_sha256': file_sha(final)}
+    manifest = {'version': 3, 'purpose': 'pre-deploy', 'files': files}
+    if manifest_v3(manifest) is None:
+        fail('DB_COPY: manifest v3 형식 오류')
+    path = os.path.join(target_dir, 'manifest.json')
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'w') as handle:
+        json.dump(manifest, handle, sort_keys=True)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.unlink(os.path.join(target_dir, COPY_MARKER))
+    for name in [n + '.gz' for n in names] + ['manifest.json']:
+        fd = os.open(os.path.join(target_dir, name), os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    fsync_folder(target_dir)
+    print(' '.join('%s=%d/%d' % (n, files[n]['size'], files[n]['gz_size']) for n in names))
+
+
+def gz_copy_restore(copy_dir, out_dir):
+    """사람이 쓰는 복원 도움: v3 사본의 구성원을 새 빈 폴더(out_dir, 아직 없어야 함)에 풀고 크기·sha256 을 대조한다.
+    운영 DB 폴더(또는 그 안)·기존 경로는 거절한다. 운영 DB 를 덮는 자동 복원은 하지 않는다."""
+    import gzip
+    data = os.path.realpath(ROOT + '/var/lib/metainc/naver-engine')
+    target = os.path.realpath(out_dir)
+    if os.path.lexists(out_dir) or target == data or target.startswith(data + os.sep) or not os.path.isdir(os.path.dirname(target)):
+        fail('RESTORE_TARGET: 새 빈 폴더 경로가 아니거나 운영 DB 폴더입니다')
+    fd = open_dir_nofollow(copy_dir)
+    try:
+        items = set(os.listdir(fd))
+        manifest = manifest_v3(json.loads(read_small_child(fd, 'manifest.json')))
+        if manifest is None or items != {'manifest.json'} | {n + '.gz' for n in manifest['files']}:
+            fail('RESTORE_SOURCE: v3 사본이 아닙니다')
+        os.mkdir(out_dir, 0o700)
+        for name, entry in sorted(manifest['files'].items()):
+            source = os.open(name + '.gz', os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+            with os.fdopen(source, 'rb') as raw:
+                if hashlib.sha256(raw.read()).hexdigest() != entry['gz_sha256']:
+                    fail('RESTORE_SOURCE: 압축본 해시가 manifest 와 다릅니다 %s' % name)
+                raw.seek(0)
+                out = os.open(os.path.join(out_dir, name), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                digest, total = hashlib.sha256(), 0
+                with os.fdopen(out, 'wb') as handle, gzip.GzipFile(fileobj=raw, mode='rb') as zipped:
+                    while True:
+                        chunk = zipped.read(MIB)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+                        if total > entry['size']:
+                            fail('RESTORE_SIZE: 푼 내용이 manifest 크기를 넘습니다 %s' % name)
+                        digest.update(chunk)
+                        handle.write(chunk)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            if total != entry['size'] or digest.hexdigest() != entry['sha256']:
+                fail('RESTORE_VERIFY: 푼 내용이 manifest 와 다릅니다 %s' % name)
+        fsync_folder(out_dir)
+        print('restored', ' '.join(sorted(manifest['files'])))
+    finally:
+        os.close(fd)
+
+
 def open_dir_nofollow(path):
     """경로의 마지막 폴더를 링크를 따르지 않고 연다. 부모 fd 에서 lstat 한 정체성(dev/inode)과 같아야 한다."""
     parent, name = os.path.split(path.rstrip('/'))
@@ -647,8 +798,11 @@ SHA_RE = re.compile(r'[0-9a-f]{64}\Z')
 
 
 def child_allowed(item, partial):
-    return DB_NAME.match(item) or item == 'manifest.json' or (item in ('engine.db.gz', 'engine.db.gz.partial') if partial
-                                                               else item == 'engine.db.gz')
+    gz = item.endswith('.gz') and DB_NAME.match(item[:-3])
+    if partial:
+        return bool(DB_NAME.match(item) or item == 'manifest.json' or gz or item == COPY_MARKER
+                    or (item.endswith('.gz.partial') and DB_NAME.match(item[:-11])))
+    return bool(DB_NAME.match(item) or item == 'manifest.json' or gz)
 
 
 def manifest_v2(value):
@@ -704,16 +858,17 @@ def backup_entries(root_fd):
                 child = os.stat(item, dir_fd=fd, follow_symlinks=False)
                 if not stat.S_ISREG(child.st_mode) or not child_allowed(item, partial):
                     fail('BACKUP_SAFETY: 사본 폴더 %s 에 예상하지 못한 항목이 있습니다' % name)
-            if not partial and 'engine.db.gz' in items:
-                if set(items) != V2_CHILDREN:
-                    fail('BACKUP_SAFETY: gzip 사본 %s 의 자식 구성이 v2 와 다릅니다' % name)
+            if not partial and any(item.endswith('.gz') for item in items):
                 try:
-                    value = manifest_v2(json.loads(read_small_child(fd, 'manifest.json')))
-                except ValueError:
+                    value = json.loads(read_small_child(fd, 'manifest.json'))
+                except (ValueError, OSError):
                     value = None
-                if value is None:
-                    fail('BACKUP_SAFETY: gzip 사본 %s 의 manifest 가 엄격한 v2 가 아닙니다' % name)
-                pinned = value['pinned']
+                v2 = manifest_v2(value) if set(items) == V2_CHILDREN else None
+                v3 = manifest_v3(value)
+                if v2 is not None:
+                    pinned = v2['pinned']
+                elif v3 is None or set(items) != {'manifest.json'} | {n + '.gz' for n in v3['files']}:
+                    fail('BACKUP_SAFETY: gzip 사본 %s 의 자식 구성·manifest 가 v2(이관)·v3(배포) 어느 쪽과도 맞지 않습니다' % name)
         finally:
             os.close(fd)
         found[name] = (info.st_dev, info.st_ino, pinned)
@@ -769,7 +924,14 @@ def partial_prune(folder):
             if PARTIAL_DIR_NAME.match(name):
                 fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
                 try:
-                    migration_partial = any(item.startswith('engine.db.gz') for item in os.listdir(fd))
+                    items = os.listdir(fd)
+                    deploy_partial = COPY_MARKER in items
+                    if not deploy_partial and 'manifest.json' in items:
+                        try:
+                            deploy_partial = manifest_v3(json.loads(read_small_child(fd, 'manifest.json'))) is not None
+                        except ValueError:
+                            deploy_partial = False
+                    migration_partial = not deploy_partial and any(item.startswith('engine.db.gz') for item in items)
                 finally:
                     os.close(fd)
                 if migration_partial:
@@ -3256,7 +3418,8 @@ COMMANDS = {'unit-parse': unit_parse, 'override-check': override_check, 'subst':
             'state-get': state_get, 'history-add': history_add, 'prune-list': prune_list,
             'prune-history': prune_history, 'db-files': db_files, 'same-size': same_size,
             'backup-prune': backup_prune, 'sha': sha, 'tree-sha': tree_sha, 'result-json': result_json,
-            'inspect': inspect, 'verify-copy': verify_copy, 'partial-prune': partial_prune,
+            'inspect': inspect, 'verify-copy': verify_copy, 'gz-copy': gz_copy, 'gz-copy-restore': gz_copy_restore,
+            'partial-prune': partial_prune,
             'disk-budget': disk_budget, 'image-sizes': image_sizes, 'cleanup-plan': cleanup_plan, 'disk-usage': disk_usage, 'cleanup': cleanup, 'env-switches': env_switches, 'container-mounts': container_mounts,
             'cleanup-artifacts-plan': lambda: cleanup_plan(artifacts_only=True),
             'cleanup-artifacts': lambda expected: cleanup(expected, None, artifacts_only=True),
@@ -4062,20 +4225,18 @@ EOF
   info=$(py partial-prune "$R$DB_BACKUPS") || die BACKUP_SAFETY "$info"
   [ -z "$info" ] || log "지난 실행의 미완성 사본 정리: $info"
   DB_BACKUP="$DB_BACKUPS/$stamp-$(printf '%s' "$cur" | cut -c1-12)"
-  mkdir "$R$DB_BACKUP.partial"
+  mkdir -m 700 "$R$DB_BACKUP.partial"
   files=$(py db-files "$R$DATA_DIR")
-  for f in ${files#* }; do
-    cp -p "$R$DATA_DIR/$f" "$R$DB_BACKUP.partial/$f"
-  done
+  # 구성원마다 이름.gz 로 압축 복사하고, 원본 재확인·압축본 풀기 대조가 끝난 뒤에만 manifest v3 를 남긴다.
   # shellcheck disable=SC2086
-  if ! info=$(py verify-copy "$R$DATA_DIR" "$R$DB_BACKUP.partial" ${files#* }); then
+  if ! info=$(py gz-copy "$R$DATA_DIR" "$R$DB_BACKUP.partial" ${files#* }); then
     py partial-prune "$R$DB_BACKUPS" >/dev/null || true
     DB_BACKUP=''
     die DB_COPY "$info"
   fi
   mv "$R$DB_BACKUP.partial" "$R$DB_BACKUP"
   sync
-  log "DB 파일 복사·검증(정지 상태, 크기·sha256): $DB_BACKUP (${files#* })"
+  log "DB 파일 압축 복사·검증(정지 상태, 원본·푼 내용 크기·sha256, 원본/압축 바이트): $DB_BACKUP ($info)"
   info=$(py backup-prune "$R$DB_BACKUPS" 1) || die BACKUP_SAFETY "$info"
   [ -z "$info" ] || log "직전 DB 사본 정리(새 사본 검증 뒤): $info"
 

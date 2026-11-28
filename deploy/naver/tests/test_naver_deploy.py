@@ -365,18 +365,17 @@ class DeployScriptTest(unittest.TestCase):
         build = self.index(calls, ['docker', 'build'])
         stop_relay = self.index(calls, ['systemctl', 'stop', 'metainc-naver-relay.service'])
         stop_engine = self.index(calls, ['systemctl', 'stop', 'metainc-naver-engine.service'])
-        copies = [n for n, c in enumerate(calls) if c[0] == 'cp' and any('engine.db' in a for a in c)]
         reload_ = self.index(calls, ['systemctl', 'daemon-reload'])
         create = self.index(calls, ['docker', 'compose'], reload_)
         start_engine = self.index(calls, ['systemctl', 'start', 'metainc-naver-engine.service'])
         start_relay = self.index(calls, ['systemctl', 'start', 'metainc-naver-relay.service'])
-        self.assertTrue(build < stop_relay < stop_engine < min(copies) and max(copies) < reload_ < create
-                        < start_engine < start_relay)
-        self.assertEqual(len(copies), 2)  # engine.db, engine.db-wal
+        self.assertTrue(build < stop_relay < stop_engine < reload_ < create < start_engine < start_relay)
+        self.assertFalse([c for c in calls if c[0] == 'cp' and any('engine.db' in a for a in c)])  # 원본 cp 없음
         backups = os.listdir(self.host.root + '/var/backups/metainc/naver-deploy-db')
         self.assertEqual(len(backups), 1)
+        # 정지 상태에서 구성원마다 이름.gz 로 압축 복사한다(engine.db, engine.db-wal).
         self.assertEqual(sorted(os.listdir(self.host.root + '/var/backups/metainc/naver-deploy-db/' + backups[0])),
-                         ['engine.db', 'engine.db-wal', 'manifest.json'])
+                         ['engine.db-wal.gz', 'engine.db.gz', 'manifest.json'])
         # 라벨 없는 옛 이미지는 컨테이너를 시작하지 않고 store.py 만 복사해 스키마를 읽었다.
         self.index(calls, ['docker', 'create', '--network', 'none'])
         runs = [c for c in calls if c[:2] == ['docker', 'run']]
@@ -713,16 +712,16 @@ class DeployScriptTest(unittest.TestCase):
         self.assertEqual(len(first), 1)
         with open(os.path.join(folder, first[0], 'manifest.json')) as handle:
             manifest = json.load(handle)
-        self.assertEqual(sorted(manifest), ['engine.db', 'engine.db-wal'])
-        self.assertRegex(manifest['engine.db']['sha256'], r'^[0-9a-f]{64}$')
-        # 다음 배포에서 복사본이 원본과 다르면(검증 실패) 새 사본만 버리고 직전 사본은 남긴 채 복원한다.
-        self.host.set(cp_corrupt=True)
-        done = self.host.deploy(C2)
+        self.assertEqual((manifest['version'], manifest['purpose'], sorted(manifest['files'])),
+                         (3, 'pre-deploy', ['engine.db', 'engine.db-wal']))
+        self.assertRegex(manifest['files']['engine.db']['sha256'], r'^[0-9a-f]{64}$')
+        self.assertEqual(manifest['files']['engine.db']['stored'], 'gzip')
+        # 다음 배포에서 압축본을 푼 내용이 원본과 다르면(검증 실패) 새 사본만 버리고 직전 사본은 남긴 채 복원한다.
+        done = self.host.run('deploy', C2, self.host.tar(C2), NAVER_DEPLOY_FAKE_COPY_CORRUPT='engine.db')
         self.assertExit(done, 2)
         self.assertEqual(result_of(done)['reason'], 'DB_COPY')
         self.assertEqual(os.listdir(folder), first)
         # 정상 복사면 새 사본 검증 뒤 직전 사본이 지워져 1벌만 남는다.
-        self.host.set(cp_corrupt=False)
         self.assertExit(self.host.deploy(C2), 0)
         second = os.listdir(folder)
         self.assertEqual(len(second), 1)
@@ -884,6 +883,92 @@ class DeployScriptTest(unittest.TestCase):
         folder = self.backup_safety_case(
             lambda folder, data: os.symlink(data, os.path.join(folder, '20261001T000000Z-bbbbbbbbbbbb')))
         self.assertTrue(os.path.islink(os.path.join(folder, '20261001T000000Z-bbbbbbbbbbbb')))
+
+    # ── gzip 사본(v3): 왕복 복원·v1/v2/v3 혼재 정리·부분본 구분 ──
+    def helper_namespace(self):
+        with open(SCRIPT) as handle:
+            text = handle.read()
+        namespace = {'__name__': 'naver_deploy_helper'}
+        exec(text.split("PY_HELPER=$(cat <<'PYEOF'\n", 1)[1].split('\nPYEOF', 1)[0], namespace)
+        namespace['ROOT'] = self.host.root
+        return namespace
+
+    def test_gzip_copy_restores_every_member_and_refuses_live_or_existing_targets(self):
+        folder = self.host.root + '/var/backups/metainc/naver-deploy-db'
+        data = self.host.root + '/var/lib/metainc/naver-engine'
+        originals = {name: self.host.read('/var/lib/metainc/naver-engine/' + name) for name in ('engine.db', 'engine.db-wal')}
+        self.assertExit(self.host.deploy(C1), 0)
+        copy = os.path.join(folder, os.listdir(folder)[0])
+        helper = self.helper_namespace()
+        out = os.path.join(self.host.root, 'restore-check')
+        with contextlib.redirect_stdout(io.StringIO()):
+            helper['gz_copy_restore'](copy, out)
+        self.assertEqual(sorted(os.listdir(out)), ['engine.db', 'engine.db-wal'])
+        for name, body in originals.items():
+            with open(os.path.join(out, name), 'rb') as handle:
+                self.assertEqual(handle.read(), body.encode() if isinstance(body, str) else body, name)
+        for target in (out, data, data + '/restore'):           # 기존 경로·운영 DB 폴더·그 안은 거절
+            with self.assertRaises(helper['Refuse']), contextlib.redirect_stderr(io.StringIO()):
+                helper['gz_copy_restore'](copy, target)
+
+    def test_new_gzip_copy_replaces_old_raw_copy_and_keeps_pinned_migration_copy(self):
+        folder = self.host.root + '/var/backups/metainc/naver-deploy-db'
+        os.makedirs(folder, mode=0o700)
+        old = os.path.join(folder, '20261001T000000Z-aaaaaaaaaaaa')         # 예전 원본(v1) 사본
+        os.mkdir(old, 0o700)
+        for name, body in (('engine.db', b'old raw'), ('manifest.json', b'{}')):
+            with open(os.path.join(old, name), 'wb') as handle:
+                handle.write(body)
+        helper = self.helper_namespace()
+        purpose = next(iter(helper['MANIFEST_PURPOSES']))
+        pinned = os.path.join(folder, '20261002T000000Z-bbbbbbbbbbbb')      # 이관(v2·pinned) 사본
+        os.mkdir(pinned, 0o700)
+        import gzip as _gzip
+        body = _gzip.compress(b'migration raw', mtime=0)
+        with open(os.path.join(pinned, 'engine.db.gz'), 'wb') as handle:
+            handle.write(body)
+        manifest = {'version': 2, 'schema': helper['MANIFEST_PURPOSES'][purpose], 'source_commit': 'b' * 40,
+                    'purpose': purpose, 'pinned': True, 'run': '20261002T000000Z-bbbbbbbbbbbb',
+                    'files': {'engine.db': {'size': 13, 'sha256': hashlib.sha256(b'migration raw').hexdigest(),
+                                            'stored': 'gzip', 'gz_size': len(body),
+                                            'gz_sha256': hashlib.sha256(body).hexdigest()}}}
+        with open(os.path.join(pinned, 'manifest.json'), 'w') as handle:
+            json.dump(manifest, handle)
+        self.assertExit(self.host.deploy(C1), 0)
+        names = sorted(os.listdir(folder))
+        self.assertEqual(len(names), 2)
+        self.assertNotIn('20261001T000000Z-aaaaaaaaaaaa', names)         # 예전 원본 사본은 정리
+        self.assertIn('20261002T000000Z-bbbbbbbbbbbb', names)            # pin 된 이관 사본은 보존
+        new = [n for n in names if n != '20261002T000000Z-bbbbbbbbbbbb'][0]
+        self.assertEqual(sorted(os.listdir(os.path.join(folder, new))), ['engine.db-wal.gz', 'engine.db.gz', 'manifest.json'])
+
+    def test_deploy_gzip_partial_is_cleaned_but_migration_partial_is_kept(self):
+        folder = self.host.root + '/var/backups/metainc/naver-deploy-db'
+        os.makedirs(folder, mode=0o700)
+        deploy_partial = os.path.join(folder, '20261001T000000Z-cccccccccccc.partial')
+        migration_partial = os.path.join(folder, '20261002T000000Z-dddddddddddd.partial')
+        for path, children in ((deploy_partial, ('copy-v3', 'engine.db.gz.partial')),
+                               (migration_partial, ('engine.db.gz.partial',))):
+            os.mkdir(path, 0o700)
+            for child in children:
+                with open(os.path.join(path, child), 'wb') as handle:
+                    handle.write(b'x')
+        self.assertExit(self.host.deploy(C1), 0)
+        self.assertFalse(os.path.exists(deploy_partial))                  # 지난 배포의 압축 부분본은 정리
+        self.assertTrue(os.path.isdir(migration_partial))                 # 이관 압축 부분본은 사람 확인까지 보존
+
+    def test_gzip_copy_with_unexpected_child_or_bad_manifest_refused(self):
+        def make(folder, data):
+            target = os.path.join(folder, '20261001T000000Z-eeeeeeeeeeee')
+            os.mkdir(target)
+            for name in ('engine.db.gz', 'engine.db'):                    # v3 모양에 원본 파일이 섞임
+                with open(os.path.join(target, name), 'wb') as handle:
+                    handle.write(b'x')
+            with open(os.path.join(target, 'manifest.json'), 'w') as handle:
+                json.dump({'version': 3, 'purpose': 'pre-deploy', 'files': {'engine.db': {
+                    'size': 1, 'sha256': 'a' * 64, 'stored': 'gzip', 'gz_size': 1, 'gz_sha256': 'b' * 64}}}, handle)
+        folder = self.backup_safety_case(make)
+        self.assertTrue(os.path.exists(os.path.join(folder, '20261001T000000Z-eeeeeeeeeeee', 'engine.db')))
 
     def test_backup_with_unexpected_child_refused(self):
         def make(folder, data):

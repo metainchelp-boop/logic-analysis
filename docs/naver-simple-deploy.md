@@ -146,9 +146,18 @@
      (runtime.env 포함)를 `-e 이름` 으로만 넘겨 값이 명령줄·로그에 남지 않는다. 새 판 스위치가 **지금 판과 하나라도 다르면 거부**(`FLAGS_CHANGED`),
      `execution=false` 단언
 7. DB 복사 공간 확인 → relay 정지 → engine 정지(둘 다 MainPID 0·컨테이너 PID 0 확인)
-8. 엔진이 멈춘 상태에서만 `engine.db*` 파일 복사(`/var/backups/metainc/naver-deploy-db`, **보관 1벌**). sqlite 로 열지 않는다.
-   새 사본은 `<시각>-<커밋>.partial` 에 만들고 원본과 **크기·sha256** 이 같고 fsync 가 끝난 뒤에만 이름을 바꾼 다음 **직전 사본을 지운다**.
+8. 엔진이 멈춘 상태에서만 `engine.db*` 파일을 **구성원마다 `이름.gz` 로 압축 복사**(`/var/backups/metainc/naver-deploy-db`, **보관 1벌**,
+   gzip 1단계). sqlite 로 열지 않는다. 2026-11-29부터: 원본 사본(약 2.2GB) 대신 압축본(약 0.2~0.3GB)을 남긴다 — 서비스가 멈춘 동안
+   만들므로 정지 시간이 그만큼(대략 수십 초) 늘어난다.
+   새 사본은 `<시각>-<커밋>.partial` 에 만들고, 읽은 바이트의 sha256·크기를 원본 재읽기와 대조하고 읽는 동안 원본이 바뀌지 않았는지
+   확인하고 압축본을 풀어 다시 대조한 뒤에만 manifest v3(`version 3 · purpose pre-deploy · files 이름별 size·sha256·stored gzip·
+   gz_size·gz_sha256`)를 쓰고 fsync 한 다음 이름을 바꾸고 **직전 사본을 지운다**. 이관 사본(v2 · `engine.db.gz` 하나 · pinned)과는
+   version 으로 가른다. 일반 배포 부분본에는 `copy-v3` 표시 파일이 있어 다음 실행이 지운다(이관 부분본은 사람 확인까지 보존).
    검증이 실패하면 새 사본만 지우고 직전 사본은 그대로 둔 채 복원한다(`DB_COPY`). 그래서 필요한 공간은 DB 합 + 여유이며 직전 사본은 그 동안 남아 있다.
+   복원은 자동으로 하지 않는다(자동 복귀는 이미지·설정만). 사람이 쓸 때는 helper `gz-copy-restore <사본> <새 빈 폴더>` 로
+   구성원마다 풀고 크기·sha256 을 대조한다(운영 DB 폴더·기존 경로는 거절).
+   **도구 되돌리기 경계:** 2026-11-29 이전 판의 이 도구는 v3 사본을 `BACKUP_SAFETY` 로 거부한다. 도구를 옛 판으로 되돌리기 전에는
+   `naver-deploy-db` 의 v3 사본을 옮기거나 풀어 두어야 한다.
    사본 정리는 사본 폴더를 링크를 따르지 않는 폴더 fd 로 열고 그 안의 상대 이름으로만 지운다. 사본 항목 중 하나라도 링크·일반 파일이거나
    안에 DB 파일·manifest 말고 다른 것(하위 폴더 등)이 있으면 **아무것도 지우지 않고** 멈춘 뒤 직전 판으로 복원한다(`BACKUP_SAFETY`)
 9. unit 2개에서 **커밋만 치환**(engine 6회·relay 4회 단언) → `daemon-reload` → `compose up --no-start --no-build --force-recreate` →
