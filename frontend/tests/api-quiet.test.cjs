@@ -72,6 +72,15 @@ async function call(fn, n) {
   ok(r.toasts.length === 1, `api.post · 500 — 종전 그대로(이번 변경 밖)`);
   r = await call(() => api.del('/cd/1', { quiet: true }), { status: 401, body: { detail: 'x' } });
   ok(r.toasts.length === 1 && r.res.notified === true && r.res.success === false, `quiet · 401(세션 만료) — 다시 로그인 알림은 띄우고 notified 표시: ${r.toasts} ${JSON.stringify(r.res)}`);
+  // 겹친 401 — 앞 401 이 토큰을 지우고 다시 로그인으로 가는 중일 때, 뒤이어 온 quiet 401 은 알림 없이 notified(교차검증 반영)
+  next = { status: 401, body: { detail: '인증 토큰이 만료되었습니다.' } }; toasts = []; store.logic_token = 'tok'; ctx._isAuthRedirecting = false;
+  const r1 = await api.get('/x');
+  const r2 = await api.del('/cd/1', { quiet: true });
+  ok(toasts.length === 1 && r1.notified === true && r2.notified === true && r2.success === false,
+     `겹친 401 — 다시 로그인 알림 1번뿐 · 뒤 quiet 401 도 notified: ${toasts} ${JSON.stringify(r2)}`);
+  next = { status: 401, body: { detail: '인증 토큰이 만료되었습니다.' } }; toasts = [];
+  const r3 = await api.get('/y');
+  ok(toasts.length === 0 && !r3.notified && r3.detail === '인증 토큰이 만료되었습니다.', `겹친 401 — quiet 없는 호출은 종전 그대로(서버 응답): ${JSON.stringify(r3)}`);
   r = await call(() => api.del('/cd/1', { quiet: true }), { status: 200, body: { success: true } });
   ok(r.toasts.length === 0 && r.res.success === true, `quiet · 200 — 성공 그대로`);
 

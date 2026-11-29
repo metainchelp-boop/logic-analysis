@@ -103,6 +103,15 @@ function _handleResponse(r, quiet) {
       // 2) 현재 토큰이 있을 것 (비로그인 상태면 리로드 불필요)
       // 3) 아직 리다이렉트 중이 아닐 것 (중복 방지)
       var isLoginRequest = r.url && r.url.indexOf('/auth/login') !== -1;
+      // 이미 다시 로그인으로 가는 중이면(앞 401 이 토큰을 지움) 뒤이어 온 quiet 요청의 401 도 「이미 알림」으로 —
+      // 토큰이 없어진 뒤라 일반 응답으로 돌아와 화면이 알림을 하나 더 띄웠다(교차검증 반영 2026-11-29). quiet 없는 호출은 종전 그대로.
+      if (quiet && !isLoginRequest && _isAuthRedirecting) {
+        return Promise.resolve({
+          success: false,
+          detail: '인증 만료',
+          notified: true
+        });
+      }
       var hasToken = false;
       try {
         hasToken = !!sessionStorage.getItem('logic_token');
