@@ -54,7 +54,9 @@ function _authHeaders(extra) {
     if (extra) { for (var k in extra) headers[k] = extra[k]; }
     return headers;
 }
-function _handleResponse(r) {
+// quiet — 이 요청의 실패 알림은 부른 화면이 직접 띄운다(서버가 준 이유를 한 번만 · 2026-11-29). 403 · 5xx · 연결 오류의 공통 알림을 끈다.
+//         세션 만료(401 → 다시 로그인) 알림은 화면이 곧 다시 열리므로 그대로 띄우고, 응답에 notified 를 붙여 화면이 겹쳐 띄우지 않게 한다.
+function _handleResponse(r, quiet) {
     if (!r.ok) {
         var status = r.status;
         if (status === 401) {
@@ -70,12 +72,12 @@ function _handleResponse(r) {
                 toast.error('인증이 만료되었습니다. 다시 로그인해주세요.');
                 try { sessionStorage.removeItem('logic_token'); sessionStorage.removeItem('logic_user'); } catch(e) {}
                 setTimeout(function() { location.reload(); }, 1500);
-                return Promise.resolve({ success: false, detail: '인증 만료' });
+                return Promise.resolve({ success: false, detail: '인증 만료', notified: true });
             }
         } else if (status === 403) {
-            toast.error('접근 권한이 없습니다.');
+            if (!quiet) toast.error('접근 권한이 없습니다.');
         } else if (status >= 500) {
-            toast.error('서버 오류가 발생했습니다. (' + status + ')');
+            if (!quiet) toast.error('서버 오류가 발생했습니다. (' + status + ')');
         }
         return r.json().catch(function() { return { success: false, detail: '요청 실패 (' + status + ')' }; })
             .then(function(body) {
@@ -112,13 +114,15 @@ function _handleResponse(r) {
         return body;
     });
 }
-function _handleNetworkError(e) {
-    toast.error('네트워크 연결 오류 — 인터넷 연결을 확인해주세요.');
+function _handleNetworkError(e, quiet) {
+    if (!quiet) toast.error('네트워크 연결 오류 — 인터넷 연결을 확인해주세요.');
     throw e;
 }
 var api = {
-    get: function(url) {
-        return fetch(API_BASE + url, { headers: _authHeaders() }).then(_handleResponse).catch(_handleNetworkError);
+    get: function(url, opts) {
+        var q = !!(opts && opts.quiet);
+        return fetch(API_BASE + url, { headers: _authHeaders() })
+            .then(function(r) { return _handleResponse(r, q); }).catch(function(e) { return _handleNetworkError(e, q); });
     },
     post: function(url, body) {
         return fetch(API_BASE + url, {
@@ -134,8 +138,10 @@ var api = {
             body: JSON.stringify(body),
         }).then(_handleResponse).catch(_handleNetworkError);
     },
-    del: function(url) {
-        return fetch(API_BASE + url, { method: 'DELETE', headers: _authHeaders() }).then(_handleResponse).catch(_handleNetworkError);
+    del: function(url, opts) {
+        var q = !!(opts && opts.quiet);
+        return fetch(API_BASE + url, { method: 'DELETE', headers: _authHeaders() })
+            .then(function(r) { return _handleResponse(r, q); }).catch(function(e) { return _handleNetworkError(e, q); });
     },
     patch: function(url, body) {
         return fetch(API_BASE + url, {

@@ -108,7 +108,8 @@ function rankCellLabel(r) {
         var req = ++delReqRef.current;
         var mine = function(next) { setDelDialog(function(prev) { return (prev && prev.req === req) ? next : prev; }); };
         setDelDialog({ client: client, loading: true, req: req });
-        api.get('/cd/' + client.id + '/delete-preview').then(function(res) {
+        // quiet — 실패 이유는 확인 창 안에 한 번만 보인다(공통 빨간 알림과 겹치지 않게 · 2026-11-29)
+        api.get('/cd/' + client.id + '/delete-preview', { quiet: true }).then(function(res) {
             if (res && res.success) mine({ client: client, data: res, req: req });
             else mine({ client: client, error: (res && res.detail) || '삭제할 수 있는지 확인하지 못했어요. 잠시 후 다시 시도해 주세요.', req: req });
         }).catch(function() { mine({ client: client, error: '서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.', req: req }); });
@@ -118,7 +119,7 @@ function rankCellLabel(r) {
         if (!d || !d.data || d.deleting || !d.data.erp_known || d.data.erp_linked) return;
         var mine = function(next) { setDelDialog(function(prev) { return (prev && prev.req === d.req) ? next : prev; }); };
         setDelDialog(Object.assign({}, d, { deleting: true }));
-        api.del('/cd/' + d.client.id).then(function(res) {
+        api.del('/cd/' + d.client.id, { quiet: true }).then(function(res) {
             if (res && res.success) {
                 if (selectedClient && selectedClient.id === d.client.id) {
                     setSelectedClient(null);

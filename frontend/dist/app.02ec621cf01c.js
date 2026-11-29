@@ -92,7 +92,9 @@ function _authHeaders(extra) {
   }
   return headers;
 }
-function _handleResponse(r) {
+// quiet — 이 요청의 실패 알림은 부른 화면이 직접 띄운다(서버가 준 이유를 한 번만 · 2026-11-29). 403 · 5xx · 연결 오류의 공통 알림을 끈다.
+//         세션 만료(401 → 다시 로그인) 알림은 화면이 곧 다시 열리므로 그대로 띄우고, 응답에 notified 를 붙여 화면이 겹쳐 띄우지 않게 한다.
+function _handleResponse(r, quiet) {
   if (!r.ok) {
     var status = r.status;
     if (status === 401) {
@@ -117,13 +119,14 @@ function _handleResponse(r) {
         }, 1500);
         return Promise.resolve({
           success: false,
-          detail: '인증 만료'
+          detail: '인증 만료',
+          notified: true
         });
       }
     } else if (status === 403) {
-      toast.error('접근 권한이 없습니다.');
+      if (!quiet) toast.error('접근 권한이 없습니다.');
     } else if (status >= 500) {
-      toast.error('서버 오류가 발생했습니다. (' + status + ')');
+      if (!quiet) toast.error('서버 오류가 발생했습니다. (' + status + ')');
     }
     return r.json().catch(function () {
       return {
@@ -166,15 +169,20 @@ function _handleResponse(r) {
     return body;
   });
 }
-function _handleNetworkError(e) {
-  toast.error('네트워크 연결 오류 — 인터넷 연결을 확인해주세요.');
+function _handleNetworkError(e, quiet) {
+  if (!quiet) toast.error('네트워크 연결 오류 — 인터넷 연결을 확인해주세요.');
   throw e;
 }
 var api = {
-  get: function (url) {
+  get: function (url, opts) {
+    var q = !!(opts && opts.quiet);
     return fetch(API_BASE + url, {
       headers: _authHeaders()
-    }).then(_handleResponse).catch(_handleNetworkError);
+    }).then(function (r) {
+      return _handleResponse(r, q);
+    }).catch(function (e) {
+      return _handleNetworkError(e, q);
+    });
   },
   post: function (url, body) {
     return fetch(API_BASE + url, {
@@ -194,11 +202,16 @@ var api = {
       body: JSON.stringify(body)
     }).then(_handleResponse).catch(_handleNetworkError);
   },
-  del: function (url) {
+  del: function (url, opts) {
+    var q = !!(opts && opts.quiet);
     return fetch(API_BASE + url, {
       method: 'DELETE',
       headers: _authHeaders()
-    }).then(_handleResponse).catch(_handleNetworkError);
+    }).then(function (r) {
+      return _handleResponse(r, q);
+    }).catch(function (e) {
+      return _handleNetworkError(e, q);
+    });
   },
   patch: function (url, body) {
     return fetch(API_BASE + url, {
@@ -15268,14 +15281,19 @@ window.CompetitorCompareSection = function CompetitorCompareSection(props) {
   };
   var handleDeleteCompetitor = function (cid, cname) {
     if (!confirm("경쟁사 '" + cname + "'를 삭제할까요? 비교 데이터가 사라집니다.")) return;
-    api.del('/cd/' + cid).then(function (res) {
+    api.del('/cd/' + cid, {
+      quiet: true
+    }).then(function (res) {
+      // quiet — 실패 알림은 여기서 한 번만(2026-11-29)
       /* 서버가 막으면(전산 연결 업체 · 연결 확인 못 함 · 권한) 실패 응답이 그대로 온다 — api 는 거절하지 않는다(utils _handleResponse).
          성공일 때만 「삭제됨」 · 선택 초기화 · 목록 갱신. 막히면 서버가 준 이유(무슨 일 + 할 일)를 오류로(2026-11-29 운영 검수 —
          연결 경쟁사인데 「삭제됨」으로 알렸다 · 경쟁사는 그대로 남았다). */
       if (!(res && res.success)) {
-        try {
-          toast.error(res && res.detail || "경쟁사 '" + cname + "'를 삭제하지 못했어요. 잠시 후 다시 시도해 주세요.");
-        } catch (e) {}
+        if (!(res && res.notified)) {
+          try {
+            toast.error(res && res.detail || "경쟁사 '" + cname + "'를 삭제하지 못했어요. 잠시 후 다시 시도해 주세요.");
+          } catch (e) {}
+        }
         return;
       }
       try {
@@ -15288,7 +15306,7 @@ window.CompetitorCompareSection = function CompetitorCompareSection(props) {
       loadCompetitors();
     }).catch(function (e) {
       try {
-        toast.error('삭제 실패');
+        toast.error("서버에 연결하지 못해 경쟁사 '" + cname + "'를 삭제하지 못했어요. 잠시 후 다시 시도해 주세요.");
       } catch (e2) {}
     });
   };
@@ -20678,7 +20696,10 @@ window.ClientDashboard = function ClientDashboard({
       loading: true,
       req: req
     });
-    api.get('/cd/' + client.id + '/delete-preview').then(function (res) {
+    // quiet — 실패 이유는 확인 창 안에 한 번만 보인다(공통 빨간 알림과 겹치지 않게 · 2026-11-29)
+    api.get('/cd/' + client.id + '/delete-preview', {
+      quiet: true
+    }).then(function (res) {
       if (res && res.success) mine({
         client: client,
         data: res,
@@ -20707,7 +20728,9 @@ window.ClientDashboard = function ClientDashboard({
     setDelDialog(Object.assign({}, d, {
       deleting: true
     }));
-    api.del('/cd/' + d.client.id).then(function (res) {
+    api.del('/cd/' + d.client.id, {
+      quiet: true
+    }).then(function (res) {
       if (res && res.success) {
         if (selectedClient && selectedClient.id === d.client.id) {
           setSelectedClient(null);

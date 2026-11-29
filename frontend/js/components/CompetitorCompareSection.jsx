@@ -81,18 +81,20 @@ window.CompetitorCompareSection = function CompetitorCompareSection(props) {
 
   var handleDeleteCompetitor = function(cid, cname) {
     if (!confirm("경쟁사 '" + cname + "'를 삭제할까요? 비교 데이터가 사라집니다.")) return;
-    api.del('/cd/' + cid).then(function(res) {
+    api.del('/cd/' + cid, { quiet: true }).then(function(res) {   // quiet — 실패 알림은 여기서 한 번만(2026-11-29)
       /* 서버가 막으면(전산 연결 업체 · 연결 확인 못 함 · 권한) 실패 응답이 그대로 온다 — api 는 거절하지 않는다(utils _handleResponse).
          성공일 때만 「삭제됨」 · 선택 초기화 · 목록 갱신. 막히면 서버가 준 이유(무슨 일 + 할 일)를 오류로(2026-11-29 운영 검수 —
          연결 경쟁사인데 「삭제됨」으로 알렸다 · 경쟁사는 그대로 남았다). */
       if (!(res && res.success)) {
-        try { toast.error((res && res.detail) || ("경쟁사 '" + cname + "'를 삭제하지 못했어요. 잠시 후 다시 시도해 주세요.")); } catch (e) {}
+        if (!(res && res.notified)) {
+          try { toast.error((res && res.detail) || ("경쟁사 '" + cname + "'를 삭제하지 못했어요. 잠시 후 다시 시도해 주세요.")); } catch (e) {}
+        }
         return;
       }
       try { toast.success("경쟁사 '" + cname + "' 삭제됨"); } catch (e) {}
       if (selectedId === cid) { setSelectedId(null); setCompareData(null); }
       loadCompetitors();
-    }).catch(function(e) { try { toast.error('삭제 실패'); } catch (e2) {} });
+    }).catch(function(e) { try { toast.error("서버에 연결하지 못해 경쟁사 '" + cname + "'를 삭제하지 못했어요. 잠시 후 다시 시도해 주세요."); } catch (e2) {} });
   };
 
   /* ── 비교 계산 (격차·우열) ── */
