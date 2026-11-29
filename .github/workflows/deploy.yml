@@ -292,6 +292,11 @@ jobs:
       - name: 회귀 — 전산 연결 업체 삭제 막기 · 삭제 확인 창
         run: python backend/tests/test_client_delete_guard.py
 
+      # 2026-11-29 — 삭제 화면 실패 알림이 두 개 뜨던 것: 공통 응답 처리(403 · 5xx · 연결 오류)와 화면 알림이 겹쳤다.
+      #    api.get · api.del 에 quiet 를 더해 삭제 확인 창 · 경쟁사 칸 ✕ 만 이유를 한 번 띄운다(다른 화면 무변경). 네트워크 0.
+      - name: 회귀 — 삭제 화면 실패 알림 한 번(공통 응답 처리 quiet)
+        run: node frontend/tests/api-quiet.test.cjs
+
       - name: Proposal facts product and analysis isolation
         run: node frontend/tests/proposal-facts-scope.test.cjs
 
