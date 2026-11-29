@@ -3160,3 +3160,10 @@ jobs:
               $S grep -nE 'studio|5060|server_name|^\s*location|^\s*}' "$f" 2>/dev/null | grep -nE 'studio|5060|server_name' | cut -c1-160 | head -20
             done
             echo "  nginx 설정 검사: $($S nginx -t 2>&1 | tail -1)"
+            echo
+            echo "== [R2] nginx logic-analysis 설정 40~70줄 (읽기 전용 · IP 가림) =="
+            S=""; sudo -n true 2>/dev/null && S="sudo -n"
+            F=$($S readlink -f /etc/nginx/sites-enabled/logic-analysis)
+            echo "  실제 파일: $F · 줄 수 $($S wc -l < "$F")"
+            $S sed -n '40,70p' "$F" | nl -ba -v40 | sed -E 's/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}/<IP>/g' | cut -c1-150
+            echo "  include 줄: $($S grep -h 'sites-enabled' /etc/nginx/nginx.conf 2>/dev/null | sed 's/^ *//')"
