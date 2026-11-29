@@ -3147,3 +3147,7 @@ jobs:
             PYP
             ST=$(docker inspect -f '{{.State.StartedAt}}' logic-analysis)
             echo "  배포 뒤 오류(500·Traceback) $(docker logs --since "$ST" logic-analysis 2>&1 | grep -cE ' 500 |Traceback|KeyError' || true)줄"
+            echo
+            echo "== [Q] #387 담당자 정렬(04:20)·자동 정리(08:30)의 전산 연결 목록 기록 줄 (숫자만 · 업체명 줄 제외) =="
+            ST=$(docker inspect -f '{{.State.StartedAt}}' logic-analysis)
+            docker logs --since "$ST" logic-analysis 2>&1 | grep -E '전산 연결 목록|보고서 담당자 정렬|만료 경쟁사 [0-9]+건|\[cleanup\] (전산 연결 업체|판정 중|지금 전산)' | grep -v '자동 삭제: \[' | sed -E 's/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}/<IP>/g' | cut -c1-230 | tail -20
