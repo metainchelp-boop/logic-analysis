@@ -3151,3 +3151,12 @@ jobs:
             echo "== [Q] #387 담당자 정렬(04:20)·자동 정리(08:30)의 전산 연결 목록 기록 줄 (숫자만 · 업체명 줄 제외) =="
             ST=$(docker inspect -f '{{.State.StartedAt}}' logic-analysis)
             docker logs --since "$ST" logic-analysis 2>&1 | grep -E '전산 연결 목록|보고서 담당자 정렬|만료 경쟁사 [0-9]+건|\[cleanup\] (전산 연결 업체|판정 중|지금 전산)' | grep -v '자동 삭제: \[' | sed -E 's/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}/<IP>/g' | cut -c1-230 | tail -20
+            echo
+            echo "== [R] nginx 에 남은 콘텐츠 스튜디오 경로 (읽기 전용 · 설정 줄만 · 비밀값 없음) =="
+            S=""; sudo -n true 2>/dev/null && S="sudo -n"
+            echo "  5060 포트 듣는 프로세스: $($S ss -ltn 2>/dev/null | grep -c ':5060 ' || true) · 스튜디오 컨테이너: $(docker ps -a --format '{{.Names}}' | grep -ci studio || true)"
+            for f in $($S grep -rlE 'studio|5060' /etc/nginx/ 2>/dev/null); do
+              echo "  -- $f"
+              $S grep -nE 'studio|5060|server_name|^\s*location|^\s*}' "$f" 2>/dev/null | grep -nE 'studio|5060|server_name' | cut -c1-160 | head -20
+            done
+            echo "  nginx 설정 검사: $($S nginx -t 2>&1 | tail -1)"
