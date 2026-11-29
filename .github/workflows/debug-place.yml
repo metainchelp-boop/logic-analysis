@@ -83,6 +83,10 @@ on:
       hang_probe:
         description: '진단 스텝이 어디서 멈추는지 — true. 이 워크플로가 쓰는 명령을 하나씩 timeout 을 씌워 걸리는 지점을 찾는다(읽기 전용).'
         required: false
+      ops_nginx:
+        description: 'nginx 에 남은 콘텐츠 스튜디오 스트리밍 경로 정리 — go-20261129 일 때만(11/29 대표 승인). 그 밖의 값은 아무것도 안 한다.'
+        required: false
+        default: ''
       offline_health:
         description: '오프라인(플레이스) 분석 점검 — off(기본) / on. 무인 순위 추적(활성 대상 전부를 매일 재나 · 미확인 추이) · 직원 분석·상권·제안서 보강의 성공/실패를 건수로만. 업체명·키워드·지역·IP 미출력(읽기 전용).'
         required: false
@@ -98,6 +102,81 @@ jobs:
       # ── 신고 #276 플레이스 분석 캡처 판독 재현 (2026-09-23 · 읽기 전용) ──
       # 「내 업체를 찾지 못했습니다」가 이 업체만의 이름 불일치인지, 서버 판독기가 지금 네이버 목록을
       # 못 읽는 것인지 가른다. ⚠️ 저장소 공개 — 업체명·키워드·지역은 해시로만 찍는다.
+      - name: nginx 콘텐츠 스튜디오 경로 정리 (ops_nginx=go-20261129 · 대표 승인 2026-11-29)
+        if: ${{ github.event.inputs.ops_nginx == 'go-20261129' }}
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          command_timeout: 120s
+          script: |
+            # 대표 승인(2026-11-29) 「정리해」 — 11/27 철거한 콘텐츠 스튜디오(5060)를 아직 가리키는 스트리밍 경로 한 묶음만 지운다.
+            # 그 뒤 /studio/ 주소는 이미 있는 철거 표시(return 503)로 답한다. 자동입찰 · 스튜디오 503 표시 · 다른 파일은 건드리지 않는다.
+            # 실패하면 바로 백업으로 되돌린다. ⚠️ 공개 저장소 — IP 는 가려 찍는다.
+            set -u
+            S=""; sudo -n true 2>/dev/null && S="sudo -n"
+            mask(){ sed -E 's/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}/<IP>/g'; }
+            code(){ curl -sk -o /dev/null -w '%{http_code}' --max-time 10 --resolve logic.metainc.co.kr:443:127.0.0.1 "https://logic.metainc.co.kr$1"; }
+            F=$($S readlink -f /etc/nginx/sites-enabled/logic-analysis)
+            echo "== 정리 전 · 파일 $F · 줄 수 $($S wc -l < "$F")"
+            echo "  5060 듣는 곳: $($S ss -ltn 2>/dev/null | grep -c ':5060 ' || true) · 스튜디오 컨테이너: $(docker ps -a --format '{{.Names}}' | grep -ci studio || true)"
+            for u in /studio/api/detail/generate-stream /studio/ /autobid/ / /api/auth/me; do echo "  $u → $(code "$u")"; done
+            if [ "$($S ss -ltn 2>/dev/null | grep -c ':5060 ' || true)" != "0" ]; then echo "  ⚠️ 5060 을 쓰는 프로세스가 있어 멈춤"; exit 1; fi
+            B=/root/nginx-backup-20261129; $S mkdir -p "$B"; $S cp -p "$F" "$B/logic-analysis.before" && echo "  백업: $B/logic-analysis.before"
+            TMPN=$(mktemp)
+            $S cat "$F" > "$TMPN.in"
+            python3 - "$TMPN.in" "$TMPN" <<'PY'
+            import re, sys
+            src, dst = sys.argv[1], sys.argv[2]
+            lines = open(src, encoding="utf-8").read().split("\n")
+            starts = [i for i, l in enumerate(lines) if re.match(r"^\s*location\s+/studio/api/detail/generate-stream\s*\{\s*$", l)]
+            if len(starts) != 1:
+                print(f"  ⚠️ 지울 경로가 {len(starts)}곳 — 멈춤"); sys.exit(3)
+            i = starts[0]; depth = 0; j = i
+            while j < len(lines):
+                depth += lines[j].count("{") - lines[j].count("}")
+                if depth == 0:
+                    break
+                j += 1
+            block = lines[i:j + 1]
+            if depth != 0 or not any(re.search(r"proxy_pass\s+http://[0-9.]+:5060/", l) for l in block):
+                print("  ⚠️ 묶음 모양이 예상과 다름 — 멈춤"); sys.exit(4)
+            end = j + 1
+            if end < len(lines) and lines[end].strip() == "":
+                end += 1
+            out = lines[:i] + lines[end:]
+            pats = [r"^\s*#\s*content-studio\b", r"^\s*#\s*자동 추가 by setup_studio_subpath", r"^\s*#\s*\[v1\.6\.2\] SSE"]
+            idx = [next((k for k, l in enumerate(out) if re.match(p, l)), None) for p in pats]
+            if all(x is not None for x in idx) and idx == sorted(idx) and idx[2] - idx[0] == 2:
+                out[idx[0]] = "    # 철거된 앱(콘텐츠 스튜디오 · 자동입찰) 주소는 503 으로 답한다 — 2026-11-29 남은 스튜디오 스트리밍 경로 정리(대표 승인)"
+                del out[idx[0] + 1:idx[2] + 1]
+                print("  주석 3줄 → 1줄")
+            else:
+                print("  주석은 그대로 둠(예상 모양 아님)")
+            open(dst, "w", encoding="utf-8").write("\n".join(out))
+            print(f"  지운 줄 {end - i} · 새 줄 수 {len(out)}")
+            PY
+            rc=$?
+            if [ $rc -ne 0 ]; then rm -f "$TMPN" "$TMPN.in"; echo "  바꾸지 않음(rc=$rc)"; exit 1; fi
+            echo "== 바뀌는 곳(diff · IP 가림) =="
+            diff -u "$TMPN.in" "$TMPN" | mask | sed -n '1,40p'
+            $S cp "$TMPN" "$F"
+            if $S nginx -t 2>&1 | tail -2; $S nginx -t >/dev/null 2>&1; then
+              $S systemctl reload nginx 2>/dev/null || $S nginx -s reload
+              echo "  설정 검사 통과 · 다시 읽음"
+            else
+              echo "  ⚠️ 설정 검사 실패 — 백업으로 되돌림"
+              $S cp -p "$B/logic-analysis.before" "$F"; $S nginx -t 2>&1 | tail -1
+              rm -f "$TMPN" "$TMPN.in"; exit 1
+            fi
+            rm -f "$TMPN" "$TMPN.in"
+            sleep 2
+            echo "== 정리 뒤 =="
+            for u in /studio/api/detail/generate-stream /studio/ /autobid/ / /api/auth/me; do echo "  $u → $(code "$u")"; done
+            echo "  켜진 설정의 generate-stream 줄: $($S nginx -T 2>/dev/null | grep -c 'generate-stream' || true)"
+            echo "  되돌리는 법: $S cp -p $B/logic-analysis.before $F && $S nginx -t && $S systemctl reload nginx"
+
       - name: 플레이스 캡처 판독 재현 (#276 · 읽기 전용)
         if: ${{ github.event.inputs.place_capture_probe != '' }}
         uses: appleboy/ssh-action@v1.0.3
