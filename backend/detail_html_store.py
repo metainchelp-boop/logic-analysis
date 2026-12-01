@@ -103,18 +103,34 @@ def set_html(conn, client_id, html) -> None:
 
     ⚠️ 같은 업체의 옛 칸도 비운다. 안 비우면 새로 저장할 때마다 예전 덩어리가
        업체 표에 그대로 남아 이 차수가 없앤 느림이 되살아난다.
+    ⚠️ **옆 표 쓰기와 옛 칸 비우기는 둘 다 되거나 둘 다 안 된다 (2026-12-01 짝 교차검증 3차).**
+       종전엔 비우기 실패를 경고만 하고 넘어가, 옆 표에는 새 HTML · 옛 칸에는 옛 덩어리가 함께 남았다.
+       그러면 다음 기동 이관(migrate_batch)이 **옛 덩어리로 새 HTML 을 덮었다.**
+       이제 SAVEPOINT 로 묶어 하나라도 실패하면 둘 다 되돌리고 예외를 그대로 올린다(호출부가 실패로 다룬다).
+       커밋은 종전처럼 호출부 몫이다(트랜잭션이 없으면 열기만 한다).
     """
     ensure_table(conn)
-    conn.execute(
-        "INSERT INTO client_detail_html(client_id, html, updated_at) "
-        "VALUES (?, ?, datetime('now','localtime')) "
-        "ON CONFLICT(client_id) DO UPDATE SET html=excluded.html, updated_at=excluded.updated_at",
-        (client_id, _pack(html)))
+    if not conn.in_transaction:
+        conn.execute("BEGIN")
+    conn.execute("SAVEPOINT set_html")
     try:
+        conn.execute(
+            "INSERT INTO client_detail_html(client_id, html, updated_at) "
+            "VALUES (?, ?, datetime('now','localtime')) "
+            "ON CONFLICT(client_id) DO UPDATE SET html=excluded.html, updated_at=excluded.updated_at",
+            (client_id, _pack(html)))
         conn.execute("UPDATE clients SET detail_html='' WHERE id=? AND COALESCE(detail_html,'') != ''",
                      (client_id,))
+        conn.execute("RELEASE SAVEPOINT set_html")
     except Exception as e:
-        logger.warning(f"[상세HTML] 옛 칸 비우기 실패(저장은 유효) [{client_id}]: {e}")
+        if conn.in_transaction:
+            try:
+                conn.execute("ROLLBACK TO SAVEPOINT set_html")
+                conn.execute("RELEASE SAVEPOINT set_html")
+            except Exception:
+                pass
+        logger.warning(f"[상세HTML] 저장 실패 — 옆 표 · 옛 칸 모두 그대로 [{client_id}]: {e}")
+        raise
 
 
 def migrate_batch(conn, limit: int = 20) -> int:

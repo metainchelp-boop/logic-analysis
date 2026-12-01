@@ -1189,7 +1189,11 @@ def save_analysis(req: SaveAnalysisRequest, current_user: dict = Depends(require
         if req.detail_html:
             html_saved = _store_detail_html_in_txn(conn, req.client_id, req.detail_html, now)
             if not html_saved and not conn.in_transaction:
+                # ⚠️ 다시 쓰기 전에 쓰기 잠금을 잡고 접근 권한을 **다시** 본다(짝 교차검증 3차).
+                #    되돌려진 사이 다른 저장이 업체 소유를 바꿨으면, 처음 확인만 믿고 쓰면 안 된다.
                 logger.warning(f"[상세HTML] 트랜잭션이 통째로 되돌려져 분석만 다시 저장 [{req.client_id}]")
+                conn.execute("BEGIN IMMEDIATE")
+                _verify_client_access(conn, req.client_id, current_user)
                 _write_analysis()
 
         conn.commit()

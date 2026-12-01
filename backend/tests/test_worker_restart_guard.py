@@ -515,6 +515,83 @@ def test_save_analysis_real():
     ok("상세 HTML 없이 저장하면 그 칸을 내지 않는다(종전 응답 그대로)", r.status_code == 200
        and "detail_html_saved" not in r.json() and rows("다") == 1, str(r.json())[:200])
 
+    # 옛 칸 비우기가 **그 문장만** 실패(트랜잭션은 살아 있음 · 짝 교차검증 3차) — 옆 표만 새 값이 되면
+    # 다음 기동 이관이 옛 덩어리로 새 HTML 을 덮는다. 둘 다 그대로여야 하고 「보관 실패」여야 한다.
+    k = sqlite3.connect(db)
+    k.execute("DROP TRIGGER wrg_clear")
+    k.execute("CREATE TRIGGER wrg_clear_abort BEFORE UPDATE OF detail_html ON clients BEGIN SELECT RAISE(ABORT, 'wrg 시험'); END")
+    k.commit()
+    k.close()
+    r = post({"client_id": 7, "keyword": "사", "detail_html": "<p>사 HTML</p>"})
+    j = r.json()
+    ok("비우기 문장만 실패: 200 · 저장됨 · 상세 HTML 보관 실패", r.status_code == 200 and j.get("success") is True
+       and j.get("detail_html_saved") is False, str(j)[:200])
+    ok("비우기 문장만 실패: 분석 1행", rows("사") == 1)
+    k = sqlite3.connect(db)
+    col = k.execute("SELECT detail_html FROM clients WHERE id=7").fetchone()[0]
+    k.close()
+    ok("비우기 문장만 실패: 옆 표 · 옛 칸 모두 그대로(새 HTML 만 반쯤 들어가지 않는다)",
+       html_now() == "<p>B</p>" and col == "<div>옛 덩어리</div>", f"{html_now()[:20]} / {col[:20]}")
+    k = sqlite3.connect(db)
+    k.execute("DROP TRIGGER wrg_clear_abort")
+    # 통째 되돌림 뒤 다시 쓰기 전에 권한을 다시 본다(짝 교차검증 3차) — 그 사이 가망의 주인이 바뀌면 403
+    k.execute("INSERT INTO clients (id, name, created_by, role) VALUES (8, '시험 가망', 1, 'prospect')")
+    k.execute("CREATE TRIGGER wrg_ins2 BEFORE INSERT ON client_detail_html BEGIN SELECT RAISE(ROLLBACK, 'wrg 시험'); END")
+    k.execute("CREATE TRIGGER wrg_upd2 BEFORE UPDATE ON client_detail_html BEGIN SELECT RAISE(ROLLBACK, 'wrg 시험'); END")
+    k.commit()
+    k.close()
+    real_store = cd._store_detail_html_in_txn
+
+    def store_then_owner_changes(conn_, cid_, html_, now_):
+        res = real_store(conn_, cid_, html_, now_)      # 옆 표가 트랜잭션을 통째로 되돌린다
+        o = sqlite3.connect(db)
+        o.execute("UPDATE clients SET created_by=2 WHERE id=8")   # 그 사이 다른 저장이 주인을 바꿨다
+        o.commit()
+        o.close()
+        return res
+
+    cd._store_detail_html_in_txn = store_then_owner_changes
+    try:
+        r = post({"client_id": 8, "keyword": "아", "detail_html": "<p>아</p>"})
+    finally:
+        cd._store_detail_html_in_txn = real_store
+    k = sqlite3.connect(db)
+    n8 = k.execute("SELECT COUNT(*) FROM client_analyses WHERE client_id=8").fetchone()[0]
+    k.close()
+    ok("통째 되돌림 뒤 주인이 바뀌면 다시 쓰지 않고 403", r.status_code == 403 and n8 == 0, f"{r.status_code} · 분석 {n8}행")
+
+
+def test_set_html_atomic():
+    """set_html — 옆 표 쓰기와 옛 칸 비우기는 둘 다 되거나 둘 다 안 된다(짝 교차검증 3차)."""
+    import detail_html_store as st
+    with tempfile.TemporaryDirectory() as d:
+        c = sqlite3.connect(os.path.join(d, "a.db"))
+        c.execute("CREATE TABLE clients (id INTEGER PRIMARY KEY, name TEXT, detail_html TEXT DEFAULT '')")
+        c.execute("INSERT INTO clients VALUES (9, 'x', '')")
+        c.commit()
+        st.set_html(c, 9, "<p>앞</p>")
+        c.commit()
+        c.execute("UPDATE clients SET detail_html='<div>옛</div>' WHERE id=9")
+        c.execute("CREATE TRIGGER t_abort BEFORE UPDATE OF detail_html ON clients BEGIN SELECT RAISE(ABORT, 'x'); END")
+        c.commit()
+        raised = False
+        try:
+            st.set_html(c, 9, "<p>새</p>")
+        except Exception:
+            raised = True
+        c.commit()
+        ok("비우기가 실패하면 set_html 이 실패를 올린다(삼키지 않는다)", raised)
+        ok("…옆 표는 앞 값 그대로", st.get_html(c, 9) == "<p>앞</p>", st.get_html(c, 9))
+        ok("…옛 칸도 그대로", c.execute("SELECT detail_html FROM clients WHERE id=9").fetchone()[0] == "<div>옛</div>")
+        c.execute("DROP TRIGGER t_abort")
+        c.commit()
+        st.set_html(c, 9, "<p>새</p>")
+        ok("트랜잭션은 호출부가 닫는다(set_html 은 commit 하지 않는다)", c.in_transaction)
+        c.commit()
+        ok("정상이면 옆 표 새 값 · 옛 칸 비움", st.get_html(c, 9) == "<p>새</p>"
+           and c.execute("SELECT detail_html FROM clients WHERE id=9").fetchone()[0] == "")
+        c.close()
+
 
 def test_purge_side_table():
     """업체를 지우면 상세 HTML 옆 표도 지운다(짝 교차검증 2차 — 지운 업체의 HTML 이 남았다)."""
@@ -616,6 +693,7 @@ if __name__ == "__main__":
     test_no_blob_back_into_clients()
     test_set_html_behaviour()
     test_save_analysis_real()
+    test_set_html_atomic()
     test_purge_side_table()
     test_migrate_race()
     print("④ 게이트 등록")
