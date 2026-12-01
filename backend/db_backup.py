@@ -107,3 +107,55 @@ def keep_raw_reason(ok, reason):
         return None
     return (f"압축본을 버리고 비압축 원본을 백업으로 남긴다 — {reason}. "
             f"⚠️ 다음 배포가 00:30 백업과 겹치면 같은 일이 반복된다.")
+
+
+# ==================== 일꾼 교체 기동이면 시작 시 백업을 하지 않는다 (2026-12-01) ====================
+# ⚠️ **왜 — 운영 기록(11/29 · 11/30 · 읽기 전용 진단)으로 확인한 연쇄**
+#    uvicorn 은 일꾼이 생존 확인에 늦으면 그 일꾼만 죽이고 새로 띄운다(서버 = 부모 프로세스는 그대로).
+#    새 일꾼도 lifespan 을 돌므로 「시작 시 백업」을 한다 — 6시간 안 백업이 없으면 DB 2.7GB 를
+#    통째로 복사 · 압축 · 다시 풀어 검증한다. 4GB 서버에서 그 읽기 · 쓰기가 다른 일꾼을 멈춰 세운 것으로 보이며
+#    **그 뒤 다른 일꾼이 또 죽었다**(시각 순서 — 인과는 추정):
+#      11/29 16:20:37 일꾼 죽음 → 16:20:58 교체 일꾼이 백업 시작 → 16:21:37 다른 일꾼 죽음(40초 뒤)
+#      11/30 11:29:17 일꾼 죽음 → 11:29:30 교체 일꾼이 백업 시작 → 11:29:52 다른 일꾼 죽음(22초 뒤)
+#    그 교체 일꾼은 백업이 끝날 때까지(2~3분) 요청도 받지 못했다.
+# ⭐ 시작 시 백업의 뜻은 「서버를 새로 띄울 때(배포 · 재시작) 한 번」이다. 서버가 이미 오래 떠 있고
+#    일꾼만 바뀐 것이면 하지 않는다. 판단 = 부모 프로세스(uvicorn 서버)가 뜬 지 얼마나 됐나.
+#    못 재면(리눅스가 아님 · /proc 못 읽음) **종전대로 백업한다** — 이 판단 때문에 백업이 사라지면 안 된다.
+
+RESPAWN_PARENT_AGE_SEC = 600   # 서버가 뜬 지 10분이 넘었는데 일꾼이 새로 떴다 = 일꾼 교체
+
+
+def parent_age_seconds(proc_root="/proc", ppid=None):
+    """부모 프로세스가 뜬 지 몇 초 됐나(리눅스 /proc). 못 재면 None.
+
+    /proc/<ppid>/stat 의 22번째 칸(starttime · 부팅 뒤 클록 틱)과 /proc/uptime 을 비교한다.
+    ⚠️ 2번째 칸(프로그램 이름)은 괄호 안에 공백 · 괄호가 들어갈 수 있다 — 마지막 ')' 뒤부터 센다.
+    """
+    try:
+        if ppid is None:
+            ppid = os.getppid()
+        with open(os.path.join(proc_root, str(int(ppid)), "stat"), encoding="utf-8", errors="replace") as f:
+            stat = f.read()
+        rest = stat[stat.rindex(")") + 2:].split()
+        start_ticks = int(rest[19])             # 3번째 칸부터 셌을 때 22번째 칸 = 19
+        with open(os.path.join(proc_root, "uptime"), encoding="utf-8") as f:
+            uptime = float(f.read().split()[0])
+        hz = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
+        age = uptime - start_ticks / float(hz or 100)
+        return age if age >= 0 else None
+    except Exception:
+        return None
+
+
+def worker_respawn_reason(age=None, threshold=RESPAWN_PARENT_AGE_SEC):
+    """일꾼 교체 기동이면 로그에 적을 이유 한 줄, 아니면 None(= 종전대로 백업 판단).
+
+    age 를 넘기지 않으면 지금 프로세스의 부모 나이를 잰다(시험은 age 를 넘긴다).
+    """
+    if age is None:
+        age = parent_age_seconds()
+    if age is None:
+        return None
+    if age > threshold:
+        return f"서버는 {int(age // 60)}분 전부터 떠 있고 일꾼만 새로 떴다"
+    return None

@@ -1,6 +1,6 @@
 # ⛔ 이 파일은 **배포에 쓰이지 않습니다.**
 #
-#    실제로 서버에 올라가는 것은  ➜  backend/Dockerfile  (CMD: uvicorn --workers 5)
+#    실제로 서버에 올라가는 것은  ➜  backend/Dockerfile  (CMD: serve.py → uvicorn --workers 5)
 #
 #    왜 그런가 — 배포 스크립트(.github/workflows/deploy.yml)가 서버에 docker-compose.yml 을
 #    **직접 써 넣는데**, 그 안이 `build: ./backend` 다. 그래서 저장소 루트의 이 Dockerfile 도,

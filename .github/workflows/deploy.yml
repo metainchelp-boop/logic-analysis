@@ -263,6 +263,15 @@ jobs:
       - name: Startup backup worker lock regression
         run: python backend/tests/test_backup_lock.py
 
+      # 2026-12-01 대표 「원인 고쳐」 — 일꾼 교체로 직원 요청이 끊긴 일(11/29~11/30 7회 · 충돌 0 · 메모리 부족 0).
+      #    ① uvicorn 0.30.6 은 5초 안에 답이 없는 일꾼을 죽인다 → serve.py 가 30초로(실제 서버를 띄워 일꾼을 8초 멈춰 본다 ·
+      #       그냥 uvicorn 대조군은 죽어야 한다) ② 교체된 일꾼은 시작 시 백업(2.7GB)을 하지 않는다(연쇄로 보이는 교체)
+      #    ③ 분석 저장의 상세 HTML 은 옆 표로(업체 표에 1MB 덩어리를 다시 넣던 경로) · 분석을 먼저 확정 · 기동 이관은 잠금 안에서 다시 읽기.
+      - name: 회귀 — 일꾼 교체 연쇄 막기(생존 확인 30초 · 교체 일꾼 백업 생략 · 상세 HTML 옆 표)
+        run: |
+          pip install --quiet uvicorn==0.30.6
+          python backend/tests/test_worker_restart_guard.py
+
       # 배포가 어느 파일을 집어 가는가 — 저장소에 Dockerfile 이 둘이라
       # 엉뚱한 쪽을 읽고 서버 동작을 단정하는 일이 실제로 있었다(2026-09-14).
       - name: Deploy source-of-truth regression

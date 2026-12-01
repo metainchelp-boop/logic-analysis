@@ -43,6 +43,9 @@ CHILD_TABLES = (
     ("client_keyword_product", "client_id"),
     ("reports", "client_id"),
     ("rank_link", "client_id"),
+    # 2026-12-01 — 상세 HTML 옆 표(8/30 신설 · detail_html_store). 업체 표에서 옮겨 온 값이라 업체와 생사를 같이한다.
+    #    빠져 있어 지운 업체의 HTML 이 남았다(짝 교차검증 지적 · 분석 저장도 이 표를 쓰게 되며 더 잦아짐).
+    ("client_detail_html", "client_id"),
 )
 
 

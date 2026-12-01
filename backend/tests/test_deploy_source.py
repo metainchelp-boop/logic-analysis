@@ -100,7 +100,10 @@ def _backend_workers():
 def test_backend_dockerfile_is_the_real_one():
     workers, cmd = _backend_workers()
     ok("backend/Dockerfile 에 CMD 가 있다", bool(cmd))
-    ok("그 CMD 는 uvicorn 이다", "uvicorn" in cmd,
+    # 2026-12-01 — CMD 가 serve.py(uvicorn 을 그대로 띄우는 실행기 · 일꾼 생존 확인 30초)로 바뀌었다.
+    #    워커가 도는 방식(uvicorn 멀티프로세스 · lifespan 이 워커마다)은 그대로다.
+    _via_serve = '"serve.py"' in cmd and "uvicorn.main(" in read("backend", "serve.py")
+    ok("그 CMD 는 uvicorn 이다(직접 또는 serve.py 를 거쳐)", "uvicorn" in cmd or _via_serve,
        "실행기가 바뀌면 워커가 도는 방식도 바뀐다 — 기동 초기화가 몇 번 도는지 다시 셀 것")
     ok("워커 수가 명시돼 있다", workers is not None, cmd.strip()[:120])
 
