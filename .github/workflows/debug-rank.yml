@@ -697,6 +697,32 @@ jobs:
             docker logs --timestamps logic-analysis 2>&1 | grep -E 'Started server process|Child process|died|Application startup complete|Killed|Shutting down|Terminated|timeout|Timeout' | grep -vE '\[DB백업\]|naver_crawler' | cut -c1-150 | tail -40
             echo "== 백업 압축·검증 줄(오늘) =="
             docker logs --timestamps logic-analysis 2>&1 | grep -E '백업 압축|압축 검증|일관 백업 실패|DB 백업 완료' | grep -E "^$(date -u +%Y-%m-%d)|^$(date -u -d '-1 day' +%Y-%m-%d)" | cut -c1-170 | tail -10
+            echo "== #394 배포 확인 — 실행기 · 일꾼 교체 판단(실제 컨테이너) · 상세HTML 이관 =="
+            docker inspect -f '  Cmd={{json .Config.Cmd}}' logic-analysis 2>/dev/null || echo "  (Cmd 못 읽음)"
+            docker exec -i -w /app logic-analysis python - <<'PYDIAG394' 2>&1 | cut -c1-200
+            import os
+            try:
+                import db_backup as b
+                a = b.parent_age_seconds(ppid=1)
+                print("  서버(PID1) 나이(초):", None if a is None else int(a))
+                print("  지금 일꾼이 새로 뜨면:", b.worker_respawn_reason(age=a) or "서버 기동으로 봄(백업 판단 종전대로)")
+            except Exception as e:
+                print("  교체 판단 함수 못 부름:", type(e).__name__)
+            try:
+                pids = sorted((x for x in os.listdir("/proc") if x.isdigit()), key=int)
+            except Exception:
+                pids = []
+            for p in pids:
+                try:
+                    st = open("/proc/%s/stat" % p).read()
+                    cmd = open("/proc/%s/cmdline" % p, "rb").read().replace(b"\0", b" ").decode("utf-8", "replace").strip()
+                except Exception:
+                    continue
+                if "python" in cmd:
+                    print("  pid %s · ppid %s · %s" % (p, st.rsplit(")", 1)[1].split()[1], cmd[:70]))
+            PYDIAG394
+            echo "  -- 실행기 표지 · 교체 일꾼 백업 생략 · 상세HTML 이관 줄(기동 뒤)"
+            docker logs --timestamps logic-analysis 2>&1 | grep -E '\[serve\]|일꾼 교체 기동|\[상세HTML\]' | cut -c1-170 | tail -20
             echo "== 오늘(KST) 5xx 응답 — 10분 단위 건수(주소 앞부분만 · IP 미출력) =="
             sudo -n true 2>/dev/null && S2="sudo -n" || S2=""
             $S2 sh -c "cat /var/log/nginx/*access*.log 2>/dev/null" | python3 -c '
