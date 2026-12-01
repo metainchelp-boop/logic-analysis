@@ -1126,12 +1126,17 @@ def save_analysis(req: SaveAnalysisRequest, current_user: dict = Depends(require
                                 req.report_html or '', author_id=current_user.get("id"))
 
         # #1: 상세 HTML 저장 (있을 때만 — 빈값으로 기존 저장본을 덮어쓰지 않음)
+        # ⚠️ 2026-12-01: 업체 표가 아니라 **옆 표**(client_detail_html)에 넣는다 — 업체 등록 경로와 같은 함수.
+        #    8/30 에 등록 경로만 옮기고 이 분석 저장 경로가 남아, 분석을 저장할 때마다 업체 한 곳에
+        #    1MB 안팎의 덩어리가 업체 표로 되돌아왔다. 덩어리는 배포 때 이관 작업이 옮길 때까지 남아,
+        #    그 뒤 칸(role · contract_stage …)을 읽는 업체 찾기 · 순위 개요 · 정리함이 모두 지나가야 했다.
         if req.detail_html:
             try:
-                conn.execute("UPDATE clients SET detail_html = ?, updated_at = ? WHERE id = ?",
-                             (req.detail_html, now, req.client_id))
-            except Exception:
-                pass  # detail_html 컬럼 없으면 무시(마이그레이션 전)
+                from detail_html_store import set_html
+                set_html(conn, req.client_id, req.detail_html)
+                conn.execute("UPDATE clients SET updated_at = ? WHERE id = ?", (now, req.client_id))
+            except Exception as _he:
+                logger.warning(f"[상세HTML] 분석 저장 중 보관 실패(분석 저장은 유효) [{req.client_id}]: {_he}")
 
         # 키워드 업데이트
         cur_kw = conn.execute(

@@ -1,0 +1,408 @@
+"""일꾼 교체 연쇄 막기 — 회귀 시험 (2026-12-01 대표 「원인 고쳐」)
+
+무엇을 막는가 — **직원 요청이 중간에 끊기는 일꾼 교체.**
+운영 기록(11/29~11/30 · 읽기 전용 진단): uvicorn 일꾼 교체 7회 · 충돌 0 · 메모리 부족 0 ·
+컨테이너 재시작 0. 그때마다 순위 개요 · 정리함 · 상세페이지 분석 · 업체 찾기 요청이 끊겼다.
+
+  ① uvicorn 0.30.6 은 일꾼이 **5초** 안에 생존 확인에 답하지 않으면 죽인다(원본 코드 확인).
+     → serve.py 가 그 기본값만 30초로 바꾼다.
+     ⚠️ 말로만 확인하지 않는다 — **실제로 서버를 띄우고 일꾼 하나를 8초 멈춰(SIGSTOP)** 본다.
+        serve.py 로 띄우면 살아남고, 그냥 uvicorn 으로 띄운 대조군은 죽어야 한다
+        (대조군이 안 죽으면 이 시험이 아무것도 못 잡는다는 뜻이다).
+  ② 교체된 일꾼도 lifespan 의 「시작 시 백업」(DB 2.7GB 복사 · 압축 · 검증)을 돌려
+     **다른 일꾼까지 또 죽었다**(11/29 16:20:37 → 16:21:37 · 11/30 11:29:17 → 11:29:52).
+     → 서버(부모)가 뜬 지 10분이 넘었으면 일꾼 교체로 보고 건너뛴다. 못 재면 종전대로 백업.
+  ③ 분석 저장(/api/cd/analyze)이 상세 HTML(업체당 1MB 안팎)을 **업체 표에 다시** 써 넣었다.
+     8/30 에 등록 경로만 옆 표로 옮기고 이 경로가 남았다 → 옆 표 함수(set_html)로.
+
+⚠️ ①의 서버 시험에는 uvicorn==0.30.6 이 필요하다(배포 게이트가 이 단계에서 설치한다).
+   ②③은 표준 라이브러리만 쓴다(배포 게이트에 fastapi 가 없어 main.py 를 import 할 수 없다 —
+   test_backup_lock.py 와 같은 방식으로 함수 본문을 떼어 실행한다).
+"""
+import ast
+import importlib
+import os
+import re
+import signal
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import types
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+BACKEND = os.path.dirname(HERE)
+ROOT = os.path.dirname(BACKEND)
+sys.path.insert(0, BACKEND)
+
+_pass = _fail = 0
+
+
+def ok(name, cond, note=""):
+    global _pass, _fail
+    if cond:
+        _pass += 1
+        print(f"  PASS  {name}")
+    else:
+        _fail += 1
+        print(f"  FAIL  {name}" + (f"  — {note}" if note else ""))
+
+
+def read(*parts):
+    with open(os.path.join(ROOT, *parts), encoding="utf-8") as f:
+        return f.read()
+
+
+def _func_src(src, name):
+    for n in ast.walk(ast.parse(src)):
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name:
+            return ast.get_source_segment(src, n) or ""
+    return ""
+
+
+# ==================================================================
+# ① 일꾼 생존 확인 30초 — 판 고정 · 기본값 · 실제 서버
+# ==================================================================
+def _pinned_uvicorn():
+    m = re.search(r"^uvicorn(?:\[[^\]]*\])?==([0-9.]+)\s*$", read("backend", "requirements.txt"), re.M)
+    return m.group(1) if m else None
+
+
+def test_pin_and_wiring():
+    pinned = _pinned_uvicorn()
+    src = read("backend", "serve.py")
+    m = re.search(r'^EXPECTED_UVICORN\s*=\s*"([^"]+)"', src, re.M)
+    ok("requirements.txt 가 uvicorn 판을 고정한다", pinned is not None)
+    ok(f"serve.py 가 기대하는 판({m.group(1) if m else '?'})이 고정 판({pinned})과 같다",
+       bool(m) and m.group(1) == pinned,
+       "판을 올리면 내부(Process.is_alive)가 바뀔 수 있다 — serve.py 를 다시 볼 것")
+    t = re.search(r"^WORKER_HEALTHCHECK_TIMEOUT\s*=\s*([0-9.]+)", src, re.M)
+    ok("생존 확인 시간이 5초보다 길고 60초보다 짧다(nginx 기본 응답 대기 60초)",
+       bool(t) and 5 < float(t.group(1)) < 60, t.group(0) if t else "없음")
+    dk = read("backend", "Dockerfile")
+    cmd = re.search(r"CMD\s*\[(.*?)\]", dk, re.S)
+    ok("배포 Dockerfile 이 serve.py 로 띄운다", bool(cmd) and '"serve.py"' in cmd.group(1),
+       cmd.group(1)[:120] if cmd else "CMD 없음")
+    ok("serve.py 는 인자를 그대로 uvicorn.main 에 넘긴다", "uvicorn.main(args=argv)" in src)
+
+
+def test_patch_default():
+    try:
+        import uvicorn
+        from uvicorn.supervisors import multiprocess as mp
+    except Exception as e:
+        ok("uvicorn 을 불러올 수 있다(게이트가 0.30.6 을 설치한다)", False, repr(e))
+        return
+    ok(f"설치된 uvicorn 이 고정 판이다({uvicorn.__version__})", uvicorn.__version__ == _pinned_uvicorn())
+    import inspect
+    orig = mp.Process.is_alive
+    try:
+        serve = importlib.import_module("serve")
+        importlib.reload(serve)
+        mp.Process.is_alive = orig
+        ok("판이 맞으면 바꾼다", serve.patch_worker_healthcheck() is True)
+        d = inspect.signature(mp.Process.is_alive).parameters["timeout"].default
+        ok(f"기본 생존 확인 시간 = {d}초", d == serve.WORKER_HEALTHCHECK_TIMEOUT)
+        ok("두 번 불러도 겹쳐 감싸지 않는다", serve.patch_worker_healthcheck() is True
+           and inspect.signature(mp.Process.is_alive).parameters["timeout"].default == d)
+
+        # 판이 다르면 손대지 않는다
+        mp.Process.is_alive = orig
+        real_ver = uvicorn.__version__
+        uvicorn.__version__ = "9.9.9"
+        try:
+            ok("판이 다르면 바꾸지 않는다", serve.patch_worker_healthcheck() is False)
+            ok("…그때 원래 함수 그대로다", mp.Process.is_alive is orig)
+        finally:
+            uvicorn.__version__ = real_ver
+    finally:
+        mp.Process.is_alive = orig
+
+
+_APP = '''
+import os
+_d = os.environ["WRG_PIDDIR"]
+with open(os.path.join(_d, str(os.getpid())), "w") as _f:
+    _f.write(str(os.getppid()))
+
+async def app(scope, receive, send):
+    if scope["type"] != "http":
+        return
+    await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"text/plain")]})
+    await send({"type": "http.response.body", "body": b"ok"})
+'''
+
+
+def _free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    # 좀비(죽었는데 아직 안 거둔 것)는 산 것으로 치지 않는다
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except Exception:
+        return True
+
+
+def _run_and_freeze(launcher, stop_sec=8.0):
+    """서버를 일꾼 2개로 띄우고 일꾼 하나를 stop_sec 초 멈췄다 푼다.
+
+    돌려주는 값: (일꾼이 살아남았나, 「죽음」 줄이 찍혔나, 서버 출력 일부)
+    """
+    with tempfile.TemporaryDirectory() as d:
+        piddir = os.path.join(d, "pids")
+        os.makedirs(piddir)
+        with open(os.path.join(d, "wrg_app.py"), "w") as f:
+            f.write(_APP)
+        port = _free_port()
+        env = dict(os.environ, WRG_PIDDIR=piddir, PYTHONUNBUFFERED="1")
+        args = ["wrg_app:app", "--app-dir", d, "--host", "127.0.0.1", "--port", str(port),
+                "--workers", "2", "--lifespan", "off", "--log-level", "info"]
+        log_path = os.path.join(d, "server.log")
+        with open(log_path, "w") as log:
+            proc = subprocess.Popen(launcher + args, stdout=log, stderr=subprocess.STDOUT, env=env, cwd=d)
+        try:
+            workers = []
+            deadline = time.time() + 30
+            while time.time() < deadline:
+                workers = []
+                for name in os.listdir(piddir):
+                    try:
+                        with open(os.path.join(piddir, name)) as f:
+                            if f.read().strip() == str(proc.pid):
+                                workers.append(int(name))
+                    except Exception:
+                        pass
+                if len(workers) >= 2:
+                    break
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.2)
+            if len(workers) < 2:
+                return None, None, open(log_path).read()
+            time.sleep(1.0)                 # 생존 확인이 한 바퀴 돌게 둔다
+            victim = sorted(workers)[0]
+            os.kill(victim, signal.SIGSTOP)  # 디스크 · 스왑에 묶여 몇 초 멈춘 일꾼과 같은 상태
+            time.sleep(stop_sec)
+            try:
+                os.kill(victim, signal.SIGCONT)
+            except ProcessLookupError:
+                pass
+            time.sleep(2.0)
+            survived = _alive(victim)
+            out = open(log_path).read()
+            died_line = f"Child process [{victim}] died" in out
+            return survived, died_line, out
+        finally:
+            try:
+                proc.send_signal(signal.SIGTERM)
+                proc.wait(timeout=15)
+            except Exception:
+                proc.kill()
+                proc.wait(timeout=5)
+
+
+def test_real_server_freeze():
+    try:
+        import uvicorn  # noqa: F401
+    except Exception as e:
+        ok("uvicorn 을 불러올 수 있다(게이트가 0.30.6 을 설치한다)", False, repr(e))
+        return
+    if not hasattr(signal, "SIGSTOP"):
+        ok("이 환경에서 일꾼을 멈춰 볼 수 있다(SIGSTOP)", False)
+        return
+
+    survived, died, out = _run_and_freeze([sys.executable, os.path.join(BACKEND, "serve.py")])
+    tail = (out or "")[-1500:]
+    ok("serve.py 로 띄운 서버가 일꾼 2개로 떴다", survived is not None, tail)
+    if survived is not None:
+        ok("8초 멈춘 일꾼이 살아남는다(serve.py · 30초)", survived, tail)
+        ok("…「Child process … died」 줄이 없다", not died, tail)
+        ok("…실행기 표지 줄이 찍힌다(배포 뒤 확인용)", "[serve] 일꾼 생존 확인 30초" in out, tail)
+
+    # 대조군 — 그냥 uvicorn(5초)이면 같은 8초에 죽어야 한다. 안 죽으면 이 시험은 아무것도 못 잡는다.
+    c_survived, c_died, c_out = _run_and_freeze([sys.executable, "-m", "uvicorn"])
+    c_tail = (c_out or "")[-1500:]
+    ok("대조군(그냥 uvicorn)도 일꾼 2개로 떴다", c_survived is not None, c_tail)
+    if c_survived is not None:
+        ok("대조군: 8초 멈춘 일꾼이 죽는다(5초) — 운영에서 본 바로 그 장면", (not c_survived) and c_died, c_tail)
+
+
+# ==================================================================
+# ② 일꾼 교체 기동이면 시작 시 백업을 건너뛴다
+# ==================================================================
+def _fake_proc(root, ppid, comm, start_ticks, uptime):
+    os.makedirs(os.path.join(root, str(ppid)), exist_ok=True)
+    # 3번째 칸(state)부터 22번째 칸(starttime)까지 — starttime 앞에 18칸
+    rest = ["S"] + ["0"] * 18 + [str(start_ticks)] + ["0"] * 10
+    with open(os.path.join(root, str(ppid), "stat"), "w") as f:
+        f.write(f"{ppid} ({comm}) " + " ".join(rest) + "\n")
+    with open(os.path.join(root, "uptime"), "w") as f:
+        f.write(f"{uptime} 12345.00\n")
+
+
+def test_respawn_rule():
+    import db_backup as b
+    hz = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
+    with tempfile.TemporaryDirectory() as d:
+        _fake_proc(d, 1, "python serve.py (x) y", start_ticks=1000 * hz, uptime=1000 + 3600)
+        age = b.parent_age_seconds(proc_root=d, ppid=1)
+        ok("부모 나이를 잰다(이름에 공백 · 괄호가 있어도)", age is not None and abs(age - 3600) < 1, str(age))
+        _fake_proc(d, 2, "uvicorn", start_ticks=5000 * hz, uptime=5000 + 12)
+        age2 = b.parent_age_seconds(proc_root=d, ppid=2)
+        ok("갓 뜬 부모는 12초", age2 is not None and abs(age2 - 12) < 1, str(age2))
+        ok("없는 프로세스는 None(못 잼)", b.parent_age_seconds(proc_root=d, ppid=999) is None)
+    ok("서버 기동 직후(30초)는 교체가 아니다 → 백업 판단 종전대로", b.worker_respawn_reason(age=30) is None)
+    ok("경계 600초는 아직 교체로 보지 않는다", b.worker_respawn_reason(age=600) is None)
+    r = b.worker_respawn_reason(age=3600)
+    ok("서버가 1시간째인데 일꾼이 떴다 → 교체", bool(r) and "60분" in r, str(r))
+
+    real = b.parent_age_seconds
+    try:
+        b.parent_age_seconds = lambda *a, **k: None
+        ok("못 재면 교체로 보지 않는다(백업이 사라지면 안 된다)", b.worker_respawn_reason() is None)
+    finally:
+        b.parent_age_seconds = real
+
+    if os.path.exists("/proc/uptime"):
+        a = b.parent_age_seconds()
+        ok("리눅스에서는 실제 부모 나이를 잰다", a is not None and a >= 0, str(a))
+
+
+class _Log:
+    def __init__(self):
+        self.lines = []
+
+    def info(self, m):
+        self.lines.append(m)
+
+    warning = error = info
+
+
+def _wrapper_ns(reason_fn, backup_dir):
+    src = read("backend", "main.py")
+    fn_src = _func_src(src, "_backup_db_on_startup")
+    calls = []
+    fake = types.ModuleType("db_backup")
+    fake.worker_respawn_reason = reason_fn
+    log = _Log()
+    ns = {"os": os, "logger": log,
+          "_backup_db_on_startup_locked": lambda: calls.append(1)}
+    saved = sys.modules.get("db_backup")
+    sys.modules["db_backup"] = fake
+    old_env = os.environ.get("BACKUP_DIR")
+    os.environ["BACKUP_DIR"] = backup_dir
+    try:
+        exec(fn_src, ns)
+        ns["_backup_db_on_startup"]()
+    finally:
+        if saved is not None:
+            sys.modules["db_backup"] = saved
+        else:
+            sys.modules.pop("db_backup", None)
+        if old_env is None:
+            os.environ.pop("BACKUP_DIR", None)
+        else:
+            os.environ["BACKUP_DIR"] = old_env
+    return calls, log.lines
+
+
+def test_wrapper_behaviour():
+    src = read("backend", "main.py")
+    w = _func_src(src, "_backup_db_on_startup")
+    ok("래퍼가 교체 판단을 부른다", "worker_respawn_reason()" in w)
+    ok("교체 판단이 잠금보다 먼저다(교체 일꾼은 잠금 파일도 안 건드린다)",
+       0 <= w.find("worker_respawn_reason()") < w.find("fcntl.flock(lock_fd"),
+       "설명문의 fcntl.flock 이 아니라 실제 잠금 호출과 비교한다")
+
+    with tempfile.TemporaryDirectory() as d:
+        calls, lines = _wrapper_ns(lambda: "서버는 60분 전부터 떠 있고 일꾼만 새로 떴다", d)
+        ok("교체 일꾼은 백업 본문을 부르지 않는다", calls == [], str(calls))
+        ok("…건너뛴 이유를 한 줄 남긴다", any("일꾼 교체 기동" in x for x in lines), str(lines))
+
+        calls, _ = _wrapper_ns(lambda: None, d)
+        ok("서버 기동 때는 종전대로 백업 본문을 부른다", calls == [1], str(calls))
+
+        def boom():
+            raise RuntimeError("판단 실패")
+        calls, _ = _wrapper_ns(boom, d)
+        ok("판단이 터져도 종전대로 백업한다", calls == [1], str(calls))
+
+
+# ==================================================================
+# ③ 분석 저장의 상세 HTML 은 옆 표로 — 업체 표에 덩어리를 다시 넣지 않는다
+# ==================================================================
+def test_no_blob_back_into_clients():
+    bad = []
+    for name in sorted(os.listdir(BACKEND)):
+        if not name.endswith(".py") or name == "detail_html_store.py":
+            continue
+        with open(os.path.join(BACKEND, name), encoding="utf-8") as f:
+            s = f.read()
+        for m in re.finditer(r"UPDATE\s+clients\s+SET[^\"']*?detail_html\s*=\s*\?", s, re.I):
+            bad.append(f"{name}:{s[:m.start()].count(chr(10)) + 1}")
+    ok("업체 표에 상세 HTML 값을 쓰는 곳이 없다(비우기 '' 만 허용)", not bad, ", ".join(bad))
+
+    cd = read("backend", "client_dashboard.py")
+    sa = _func_src(cd, "save_analysis")
+    ok("분석 저장(/api/cd/analyze)이 옆 표 함수 set_html 을 쓴다", "set_html(conn, req.client_id, req.detail_html)" in sa)
+    ok("…실패해도 분석 저장은 그대로(경고만)", "except Exception as _he" in sa and "logger.warning" in sa)
+
+
+def test_set_html_behaviour():
+    import detail_html_store as st
+    with tempfile.TemporaryDirectory() as d:
+        conn = sqlite3.connect(os.path.join(d, "t.db"))
+        conn.execute("CREATE TABLE clients (id INTEGER PRIMARY KEY, name TEXT, detail_html TEXT DEFAULT '', "
+                     "role TEXT DEFAULT 'advertiser', updated_at TEXT)")
+        big = "<div>" + ("상세" * 300000) + "</div>"           # 1MB 안팎
+        conn.execute("INSERT INTO clients(id, name, detail_html) VALUES (7, 'x', ?)", (big,))  # 옛 덩어리
+        conn.commit()
+        st.set_html(conn, 7, big + "<p>새</p>")
+        conn.commit()
+        left = conn.execute("SELECT length(detail_html) FROM clients WHERE id=7").fetchone()[0]
+        ok("저장하면 업체 표의 옛 덩어리도 비운다", left == 0, str(left))
+        got = st.get_html(conn, 7)
+        ok("옆 표에서 그대로 읽힌다", got.endswith("<p>새</p>") and len(got) > 500000, str(len(got)))
+        conn.close()
+
+
+# ==================================================================
+# ④ 배포 게이트에 등록돼 있는가
+# ==================================================================
+def test_gate_registered():
+    y = read(".github", "workflows", "deploy.yml")
+    ok("deploy.yml 이 이 시험을 부른다", "test_worker_restart_guard.py" in y)
+    i = y.find("test_worker_restart_guard.py")
+    ok("…그 단계가 uvicorn 0.30.6 을 설치한다", "uvicorn==0.30.6" in y[max(0, i - 400):i])
+
+
+if __name__ == "__main__":
+    print("① 일꾼 생존 확인 30초")
+    test_pin_and_wiring()
+    test_patch_default()
+    test_real_server_freeze()
+    print("② 일꾼 교체 기동이면 시작 시 백업 생략")
+    test_respawn_rule()
+    test_wrapper_behaviour()
+    print("③ 분석 저장의 상세 HTML 은 옆 표로")
+    test_no_blob_back_into_clients()
+    test_set_html_behaviour()
+    print("④ 게이트 등록")
+    test_gate_registered()
+    print(f"\n통과 {_pass} · 실패 {_fail}")
+    sys.exit(1 if _fail else 0)

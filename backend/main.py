@@ -176,7 +176,22 @@ def _backup_db_on_startup():
     ⚠️ **잠금을 못 걸면 건너뛴다(백업을 두 번 하지 않는다).** 단 `fcntl` 자체를 못 쓰는
        환경에서는 **종전 동작 그대로** 진행한다 — 잠금 때문에 백업이 사라지면 안 된다.
     ⭐ 스케줄러(00:30)는 이미 워커 잠금이 있어 이 사고와 무관하다 — **경로가 둘인 것을 또 놓쳤다.**
+
+    ⚠️ **일꾼 교체 기동이면 하지 않는다 (2026-12-01 · 운영 기록으로 확인한 연쇄)**
+       uvicorn 이 늦은 일꾼 하나를 바꿔 띄우면 그 일꾼도 여기를 지난다. 6시간 안 백업이 없으면
+       2.7GB 복사 · 압축 · 검증이 돌고, 그 읽기 · 쓰기에 다른 일꾼이 멈춰 **또 죽었다**
+       (11/29 16:20 → 16:21 · 11/30 11:29:17 → 11:29:52). 서버를 새로 띄울 때만 백업한다.
+       판단 규칙 · 못 재면 종전대로 = db_backup.worker_respawn_reason.
     """
+    try:
+        from db_backup import worker_respawn_reason
+        _respawn = worker_respawn_reason()
+    except Exception:
+        _respawn = None                             # 판단을 못 하면 종전대로(백업이 사라지면 안 된다)
+    if _respawn:
+        logger.info(f"ℹ️ 일꾼 교체 기동 — 시작 시 백업 생략({_respawn} · 백업은 서버 기동 때와 00:30)")
+        return
+
     backup_dir = os.getenv("BACKUP_DIR", "/app/data/backups")
     try:
         import fcntl
