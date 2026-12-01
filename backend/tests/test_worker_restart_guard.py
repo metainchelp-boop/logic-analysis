@@ -560,6 +560,61 @@ def test_save_analysis_real():
     k.close()
     ok("통째 되돌림 뒤 주인이 바뀌면 다시 쓰지 않고 403", r.status_code == 403 and n8 == 0, f"{r.status_code} · 분석 {n8}행")
 
+    # ⑤ 빠른 업체 등록(/api/cd/quick-register) — 같은 SAVEPOINT 도우미(짝 교차검증에서 찾은 선행 결함 · 대표 「고치자」)
+    async def _qr(body):
+        tr = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=tr, base_url="http://t") as cl:
+            return await cl.post("/api/cd/quick-register", json=body)
+
+    def qr(body):
+        return asyncio.run(_qr(body))
+
+    def client_of(name):
+        k2 = sqlite3.connect(db)
+        try:
+            r_ = k2.execute("SELECT id FROM clients WHERE name=?", (name,)).fetchall()
+            return [x[0] for x in r_]
+        finally:
+            k2.close()
+
+    def analyses_of(cid):
+        k2 = sqlite3.connect(db)
+        try:
+            return k2.execute("SELECT COUNT(*) FROM client_analyses WHERE client_id=?", (cid,)).fetchone()[0]
+        finally:
+            k2.close()
+
+    # 옆 표가 트랜잭션을 통째로 되돌리는 상태(wrg_ins2 · wrg_upd2 가 아직 걸려 있다)
+    r = qr({"name": "빠른등록 시험 하나", "keyword": "자", "detail_html": "<p>q1</p>"})
+    ok("빠른 등록 · 통째 되돌림: 「등록됨」이라 하지 않고 오류(500) · 업체 0곳",
+       r.status_code == 500 and client_of("빠른등록 시험 하나") == [], f"{r.status_code} {str(r.json())[:120]}")
+    k = sqlite3.connect(db)
+    k.execute("DROP TRIGGER wrg_ins2")
+    k.execute("DROP TRIGGER wrg_upd2")
+    k.execute("CREATE TRIGGER wrg_ins_abort BEFORE INSERT ON client_detail_html BEGIN SELECT RAISE(ABORT, 'wrg 시험'); END")
+    k.commit()
+    k.close()
+    r = qr({"name": "빠른등록 시험 둘", "keyword": "차", "detail_html": "<p>q2</p>"})
+    j = r.json()
+    ids = client_of("빠른등록 시험 둘")
+    ok("빠른 등록 · HTML 만 실패: 200 · 업체 · 분석은 등록 · detail_html_saved=false",
+       r.status_code == 200 and j.get("success") is True and j.get("detail_html_saved") is False
+       and len(ids) == 1 and j.get("client_id") == ids[0] and analyses_of(ids[0]) == 1, str(j)[:200])
+    k = sqlite3.connect(db)
+    k.execute("DROP TRIGGER wrg_ins_abort")
+    k.commit()
+    k.close()
+    r = qr({"name": "빠른등록 시험 셋", "keyword": "카", "detail_html": "<p>q3</p>"})
+    j = r.json()
+    k = sqlite3.connect(db)
+    got3 = st.get_html(k, j.get("client_id") or -1)
+    k.close()
+    ok("빠른 등록 · 평소: 200 · 상세 HTML 보관됨 · 옆 표에서 읽힘", r.status_code == 200
+       and j.get("detail_html_saved") is True and got3 == "<p>q3</p>", str(j)[:160])
+    r = qr({"name": "빠른등록 시험 넷", "keyword": "타"})
+    ok("빠른 등록 · 상세 HTML 없이: 종전 응답 그대로(그 칸 없음)", r.status_code == 200
+       and "detail_html_saved" not in r.json() and len(client_of("빠른등록 시험 넷")) == 1, str(r.json())[:160])
+
 
 def test_set_html_atomic():
     """set_html — 옆 표 쓰기와 옛 칸 비우기는 둘 다 되거나 둘 다 안 된다(짝 교차검증 3차)."""

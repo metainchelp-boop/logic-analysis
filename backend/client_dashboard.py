@@ -764,16 +764,22 @@ def quick_register(req: QuickRegisterRequest, current_user: dict = Depends(get_c
         # ⚠️ 2026-08-30: 업체 표가 아니라 **옆 표**(client_detail_html)에 넣는다.
         #    업체 한 곳당 1.1MB 짜리 덩어리가 업체 표에 있으면, 그 뒤 칸(계약단계 등)을
         #    읽는 모든 목록 조회가 그 덩어리를 지나가야 해서 300배 느려진다(서버 실측).
+        # ⚠️ 2026-12-01 — 분석 저장(/analyze)과 같은 SAVEPOINT 도우미를 쓴다(짝 교차검증에서 찾은 선행 결함).
+        #    종전엔 실패를 통째로 삼켰다. 옆 표 쓰기가 SQLite 에 트랜잭션 전체를 되돌리게 하면(디스크 가득 등)
+        #    업체 등록 · 분석까지 사라졌는데도 아래 commit 뒤 「등록되었습니다」 · 없는 업체 번호를 돌려줬다.
+        #    · HTML 만 실패 → 업체 · 분석은 등록, 응답에 detail_html_saved=false(가산)
+        #    · 트랜잭션 전체가 사라짐 → 성공이라 하지 않고 오류로 알린다(직원이 다시 등록하도록)
+        html_saved = None
         if req.detail_html:
-            try:
-                from detail_html_store import set_html
-                set_html(conn, client_id, req.detail_html)
-                conn.execute("UPDATE clients SET updated_at = ? WHERE id = ?", (now, client_id))
-            except Exception:
-                pass
+            html_saved = _store_detail_html_in_txn(conn, client_id, req.detail_html, now)
+            if not html_saved and not conn.in_transaction:
+                raise RuntimeError("저장 중 오류가 나 등록되지 않았습니다. 잠시 후 다시 등록해 주세요.")
 
         conn.commit()
-        return {"success": True, "message": msg, "client_id": client_id}
+        out = {"success": True, "message": msg, "client_id": client_id}
+        if html_saved is not None:
+            out["detail_html_saved"] = html_saved    # 가산 — 화면은 이 칸을 읽지 않는다
+        return out
     except Exception as e:
         try:
             conn.rollback()
