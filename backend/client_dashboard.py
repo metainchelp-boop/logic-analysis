@@ -1109,6 +1109,40 @@ def registered_clients(current_user: dict = Depends(get_current_user)):
 
 # ==================== 분석 결과 저장/조회 ====================
 
+def _store_detail_html_in_txn(conn, client_id, html, now) -> bool:
+    """지금 트랜잭션 안에서 SAVEPOINT 로 상세 HTML 을 옆 표에 저장한다. 성공 True · 실패 False.
+
+    실패하면 트랜잭션이 살아 있는 한 SAVEPOINT 까지만 되돌린다(앞서 쓴 분석은 그대로).
+    트랜잭션이 통째로 사라졌으면(conn.in_transaction False) 아무것도 하지 않는다 — 호출부가 분석을 다시 쓴다.
+    ⚠️ set_html 은 옛 칸 비우기 실패를 경고만 하고 넘어간다. 그 실패가 트랜잭션을 통째로 되돌린 경우를
+       놓치지 않도록 set_html 직후 트랜잭션이 살아 있는지 본다(짝 교차검증 2차 · 실패인데 「보관됨」이던 것).
+    """
+    from detail_html_store import set_html
+    try:
+        if not conn.in_transaction:
+            conn.execute("BEGIN")
+        conn.execute("SAVEPOINT detail_html")
+    except Exception as e:
+        logger.warning(f"[상세HTML] 저장 준비 실패 [{client_id}]: {e}")
+        return False
+    try:
+        set_html(conn, client_id, html)
+        if not conn.in_transaction:
+            raise sqlite3.OperationalError("상세 HTML 저장 중 트랜잭션이 되돌려졌다")
+        conn.execute("UPDATE clients SET updated_at = ? WHERE id = ?", (now, client_id))
+        conn.execute("RELEASE SAVEPOINT detail_html")
+        return True
+    except Exception as e:
+        if conn.in_transaction:
+            try:
+                conn.execute("ROLLBACK TO SAVEPOINT detail_html")
+                conn.execute("RELEASE SAVEPOINT detail_html")
+            except Exception:
+                pass
+        logger.warning(f"[상세HTML] 분석 저장 중 상세 HTML 보관 실패(분석은 저장) [{client_id}]: {e}")
+        return False
+
+
 @router.post("/analyze")
 def save_analysis(req: SaveAnalysisRequest, current_user: dict = Depends(require_role(["admin", "manager"]))):
     """분석 결과 저장 (admin/manager 전용, 일자별 누적)"""
@@ -1120,49 +1154,45 @@ def save_analysis(req: SaveAnalysisRequest, current_user: dict = Depends(require
         # 업체 존재 + 소유권 확인
         _verify_client_access(conn, req.client_id, current_user)
 
-        _save_analysis_internal(conn, req.client_id, req.keyword, req.product_url or '',
-                                req.analysis_data, req.volume_data, req.related_data,
-                                req.shop_products, req.advertiser_data, today, now,
-                                req.report_html or '', author_id=current_user.get("id"))
+        def _write_analysis():
+            _save_analysis_internal(conn, req.client_id, req.keyword, req.product_url or '',
+                                    req.analysis_data, req.volume_data, req.related_data,
+                                    req.shop_products, req.advertiser_data, today, now,
+                                    req.report_html or '', author_id=current_user.get("id"))
 
-        # 키워드 업데이트
-        cur_kw = conn.execute(
-            "SELECT main_keywords FROM clients WHERE id = ?", (req.client_id,)
-        ).fetchone()
-        if cur_kw:
-            kw_list = [k.strip() for k in (cur_kw['main_keywords'] or '').split(',') if k.strip()]
-            if req.keyword not in kw_list:
-                kw_list.append(req.keyword)
-                conn.execute(
-                    "UPDATE clients SET main_keywords = ?, updated_at = ? WHERE id = ?",
-                    (', '.join(kw_list), now, req.client_id)
-                )
+            # 키워드 업데이트
+            cur_kw = conn.execute(
+                "SELECT main_keywords FROM clients WHERE id = ?", (req.client_id,)
+            ).fetchone()
+            if cur_kw:
+                kw_list = [k.strip() for k in (cur_kw['main_keywords'] or '').split(',') if k.strip()]
+                if req.keyword not in kw_list:
+                    kw_list.append(req.keyword)
+                    conn.execute(
+                        "UPDATE clients SET main_keywords = ?, updated_at = ? WHERE id = ?",
+                        (', '.join(kw_list), now, req.client_id)
+                    )
 
-        conn.commit()
+        _write_analysis()
 
         # #1: 상세 HTML 저장 (있을 때만 — 빈값으로 기존 저장본을 덮어쓰지 않음)
         # ⚠️ 2026-12-01: 업체 표가 아니라 **옆 표**(client_detail_html)에 넣는다 — 업체 등록 경로와 같은 함수.
         #    8/30 에 등록 경로만 옮기고 이 분석 저장 경로가 남아, 분석을 저장할 때마다 업체 한 곳에
         #    1MB 안팎의 덩어리가 업체 표로 되돌아왔다. 덩어리는 배포 때 이관 작업이 옮길 때까지 남아,
         #    그 뒤 칸(role · contract_stage …)을 읽는 업체 찾기 · 순위 개요 · 정리함이 모두 지나가야 했다.
-        # ⚠️ 분석 저장을 **먼저 확정(commit)한 뒤 따로** 저장한다(2026-12-01 짝 교차검증 지적).
-        #    같은 트랜잭션에서 옆 표 쓰기가 SQLite 에 트랜잭션 전체를 되돌리게 하면(디스크 가득 등)
-        #    예외를 삼킨 뒤의 commit 이 아무것도 안 남겨, 「저장되었습니다」인데 분석이 사라졌다.
+        # ⚠️ 분석과 **같은 트랜잭션**에 SAVEPOINT 로 넣는다(2026-12-01 짝 교차검증 1 · 2차).
+        #    · 따로 commit 하면 그 사이 같은 업체 · 키워드의 다른 저장이 끼어 분석은 B · HTML 은 A 가 된다.
+        #    · HTML 만 실패하면 SAVEPOINT 까지만 되돌려 분석은 그대로 저장한다.
+        #    · SQLite 가 트랜잭션을 통째로 되돌렸으면(디스크 가득 · RAISE(ROLLBACK)) 분석만 다시 쓴다
+        #      — 그냥 commit 하면 아무것도 안 남는데 「저장되었습니다」가 된다.
         html_saved = None
         if req.detail_html:
-            try:
-                from detail_html_store import set_html
-                set_html(conn, req.client_id, req.detail_html)
-                conn.execute("UPDATE clients SET updated_at = ? WHERE id = ?", (now, req.client_id))
-                conn.commit()
-                html_saved = True
-            except Exception as _he:
-                try:
-                    conn.rollback()
-                except Exception:
-                    pass
-                html_saved = False
-                logger.warning(f"[상세HTML] 분석 저장 뒤 상세 HTML 보관 실패(분석은 저장됨) [{req.client_id}]: {_he}")
+            html_saved = _store_detail_html_in_txn(conn, req.client_id, req.detail_html, now)
+            if not html_saved and not conn.in_transaction:
+                logger.warning(f"[상세HTML] 트랜잭션이 통째로 되돌려져 분석만 다시 저장 [{req.client_id}]")
+                _write_analysis()
+
+        conn.commit()
 
         out = {"success": True, "message": "분석 결과가 저장되었습니다."}
         if html_saved is not None:

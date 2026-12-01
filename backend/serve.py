@@ -42,7 +42,7 @@ def patch_worker_healthcheck(timeout=WORKER_HEALTHCHECK_TIMEOUT):
     """
     if getattr(uvicorn, "__version__", "") != EXPECTED_UVICORN:
         logger.warning(f"[serve] uvicorn {getattr(uvicorn, '__version__', '?')} — "
-                       f"{EXPECTED_UVICORN} 이 아니라 일꾼 생존 확인 시간을 바꾸지 않는다(기본 5초)")
+                       f"{EXPECTED_UVICORN} 이 아니라 일꾼 생존 확인 시간을 바꾸지 않는다(uvicorn 기본값 그대로)")
         return False
     proc = getattr(_mp, "Process", None)
     orig = getattr(proc, "is_alive", None)

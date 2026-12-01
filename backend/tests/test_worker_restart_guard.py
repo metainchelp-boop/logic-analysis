@@ -359,9 +359,13 @@ def test_no_blob_back_into_clients():
 
     cd = read("backend", "client_dashboard.py")
     sa = _func_src(cd, "save_analysis")
-    ok("분석 저장(/api/cd/analyze)이 옆 표 함수 set_html 을 쓴다", "set_html(conn, req.client_id, req.detail_html)" in sa)
-    ok("…분석을 먼저 확정한 뒤 상세 HTML 을 따로 저장한다", 0 <= sa.find("conn.commit()") < sa.find("set_html(conn"),
-       "같은 트랜잭션이면 옆 표 실패가 분석까지 되돌린다")
+    hp = _func_src(cd, "_store_detail_html_in_txn")
+    ok("분석 저장(/api/cd/analyze)이 옆 표 함수 set_html 을 쓴다(SAVEPOINT 도우미)",
+       "_store_detail_html_in_txn(conn, req.client_id, req.detail_html, now)" in sa and "set_html(conn, client_id, html)" in hp)
+    ok("…분석과 상세 HTML 을 한 번에 commit 한다(따로 commit 하면 다른 저장이 끼어든다)",
+       sa.count("conn.commit()") == 1 and sa.find("_store_detail_html_in_txn(") < sa.find("conn.commit()"))
+    ok("…트랜잭션이 통째로 되돌려지면 분석을 다시 쓴다", "not conn.in_transaction" in sa
+       and len(re.findall(r"(?<!def )_write_analysis\(\)", sa)) == 2)
 
 
 def test_set_html_behaviour():
@@ -429,6 +433,13 @@ def test_save_analysis_real():
         finally:
             k.close()
 
+    def html_now():
+        k2 = sqlite3.connect(db)
+        try:
+            return st.get_html(k2, 7)
+        finally:
+            k2.close()
+
     r = post({"client_id": 7, "keyword": "가", "detail_html": "<p>새 상세 HTML</p>" * 50})
     j = r.json()
     ok("평소: 200 · 저장됨 · 상세 HTML 보관됨", r.status_code == 200 and j.get("success") is True
@@ -439,6 +450,40 @@ def test_save_analysis_real():
     got = st.get_html(k, 7)
     ok("평소: 업체 표의 옛 덩어리를 비운다", left == 0, str(left))
     ok("평소: 옆 표에서 새 HTML 이 읽힌다", got.startswith("<p>새 상세 HTML</p>"), got[:40])
+    k.close()
+
+    # 분석과 HTML 이 한 트랜잭션인가 — HTML 을 쓰는 순간, 다른 연결에는 그 분석이 아직 안 보여야 한다
+    seen = {}
+    real_set = st.set_html
+
+    def spy(conn_, cid_, html_):
+        seen["in_txn"] = conn_.in_transaction
+        o = sqlite3.connect(db)
+        try:
+            seen["other_sees"] = o.execute("SELECT COUNT(*) FROM client_analyses WHERE client_id=7 AND keyword='라'").fetchone()[0]
+        finally:
+            o.close()
+        return real_set(conn_, cid_, html_)
+
+    st.set_html = spy
+    try:
+        r = post({"client_id": 7, "keyword": "라", "detail_html": "<p>라 HTML</p>"})
+    finally:
+        st.set_html = real_set
+    ok("한 트랜잭션: HTML 을 쓸 때 분석은 아직 확정 전이다(다른 연결에 0행)",
+       seen.get("in_txn") is True and seen.get("other_sees") == 0, str(seen))
+    ok("한 트랜잭션: 끝나면 분석 1행 · HTML 도 그 요청 것", r.json().get("detail_html_saved") is True
+       and rows("라") == 1 and html_now() == "<p>라 HTML</p>", str(r.json())[:120])
+
+    # 같은 업체 · 키워드 · 날짜를 두 번 저장하면 둘 다 나중 것
+    post({"client_id": 7, "keyword": "바", "analysis_data": {"v": "A"}, "detail_html": "<p>A</p>"})
+    post({"client_id": 7, "keyword": "바", "analysis_data": {"v": "B"}, "detail_html": "<p>B</p>"})
+    k = sqlite3.connect(db)
+    ad = k.execute("SELECT analysis_json FROM client_analyses WHERE client_id=7 AND keyword='바'").fetchall()
+    k.close()
+    ok("같은 날 두 번 저장: 분석 1행 · 내용 B · HTML B", len(ad) == 1 and '"B"' in (ad[0][0] or "")
+       and html_now() == "<p>B</p>", f"{ad} {html_now()[:20]}")
+    k = sqlite3.connect(db)
     # 옆 표 쓰기가 트랜잭션 전체를 되돌리게 한다(디스크 가득 · 잠금 문제와 같은 모양)
     k.execute("CREATE TRIGGER wrg_ins BEFORE INSERT ON client_detail_html BEGIN SELECT RAISE(ROLLBACK, 'wrg 시험'); END")
     k.execute("CREATE TRIGGER wrg_upd BEFORE UPDATE ON client_detail_html BEGIN SELECT RAISE(ROLLBACK, 'wrg 시험'); END")
@@ -450,11 +495,46 @@ def test_save_analysis_real():
        and j.get("detail_html_saved") is False, str(j)[:200])
     ok("옆 표 실패: **분석 행은 남는다**(종전 순서였다면 0행)", rows("나") == 1, str(rows("나")))
     k = sqlite3.connect(db)
-    ok("옆 표 실패: 앞서 보관한 HTML 은 그대로", st.get_html(k, 7).startswith("<p>새 상세 HTML</p>"))
+    ok("옆 표 실패: 앞서 보관한 HTML 은 그대로", st.get_html(k, 7) == "<p>B</p>", st.get_html(k, 7)[:40])
+    k.execute("DROP TRIGGER wrg_ins")
+    k.execute("DROP TRIGGER wrg_upd")
+    # 옛 칸 비우기가 트랜잭션을 통째로 되돌리는 경우(짝 교차검증 2차 — 실패인데 「보관됨」이던 것)
+    k.execute("UPDATE clients SET detail_html=? WHERE id=7", ("<div>옛 덩어리</div>",))
+    k.execute("CREATE TRIGGER wrg_clear BEFORE UPDATE OF detail_html ON clients BEGIN SELECT RAISE(ROLLBACK, 'wrg 시험'); END")
+    k.commit()
+    k.close()
+    r = post({"client_id": 7, "keyword": "마", "detail_html": "<p>마 HTML</p>"})
+    j = r.json()
+    ok("옛 칸 비우기 실패: 200 · 저장됨 · 상세 HTML 보관 **실패**로 알린다", r.status_code == 200 and j.get("success") is True
+       and j.get("detail_html_saved") is False, str(j)[:200])
+    ok("옛 칸 비우기 실패: 분석 행은 남는다", rows("마") == 1, str(rows("마")))
+    ok("옛 칸 비우기 실패: 옆 표는 앞서 것 그대로(반쯤 저장되지 않는다)", html_now() == "<p>B</p>", html_now()[:40])
+    k = sqlite3.connect(db)
     k.close()
     r = post({"client_id": 7, "keyword": "다"})
     ok("상세 HTML 없이 저장하면 그 칸을 내지 않는다(종전 응답 그대로)", r.status_code == 200
        and "detail_html_saved" not in r.json() and rows("다") == 1, str(r.json())[:200])
+
+
+def test_purge_side_table():
+    """업체를 지우면 상세 HTML 옆 표도 지운다(짝 교차검증 2차 — 지운 업체의 HTML 이 남았다)."""
+    import client_purge as cp
+    import detail_html_store as st
+    ok("삭제 자식 표 목록에 상세 HTML 옆 표가 있다", ("client_detail_html", "client_id") in cp.CHILD_TABLES)
+    with tempfile.TemporaryDirectory() as d:
+        c = sqlite3.connect(os.path.join(d, "p.db"))
+        c.execute("CREATE TABLE clients (id INTEGER PRIMARY KEY, name TEXT, detail_html TEXT DEFAULT '')")
+        c.execute("INSERT INTO clients VALUES (3, 'x', ''), (4, 'y', '')")
+        st.set_html(c, 3, "<p>3</p>")
+        st.set_html(c, 4, "<p>4</p>")
+        c.commit()
+        removed = cp.purge_client_children(c, 3)
+        c.execute("DELETE FROM clients WHERE id=3")
+        c.commit()
+        ok("지운 업체의 HTML 은 없어진다", c.execute("SELECT COUNT(*) FROM client_detail_html WHERE client_id=3").fetchone()[0] == 0,
+           str(removed))
+        ok("다른 업체 HTML 은 그대로", st.get_html(c, 4) == "<p>4</p>")
+        c.close()
 
 
 class _Rows:
@@ -536,6 +616,7 @@ if __name__ == "__main__":
     test_no_blob_back_into_clients()
     test_set_html_behaviour()
     test_save_analysis_real()
+    test_purge_side_table()
     test_migrate_race()
     print("④ 게이트 등록")
     test_gate_registered()
