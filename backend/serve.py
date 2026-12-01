@@ -5,8 +5,9 @@
    죽이고(SIGKILL) 새로 띄운다**(uvicorn/supervisors/multiprocess.py `Process.ping(timeout=5)` ·
    `keep_subprocess_alive`). 그 일꾼이 처리 중이던 요청은 모두 끊긴다(직원 화면 502).
    운영 기록(11/29~11/30 · 읽기 전용 진단): 일꾼 교체 7회 · 충돌(Fatal Python error) 0 ·
-   메모리 부족 종료 0 · 컨테이너 재시작 0 — 전부 이 5초 확인에 걸린 것이다.
-   4GB 서버에 DB 2.7GB · 스왑 사용 중이라 디스크가 바쁜 몇 초 동안 일꾼이 늦게 답하는 일이 생긴다.
+   메모리 부족 종료 0 · 컨테이너 재시작 0 — 그래서 이 5초 확인에 걸린 것으로 본다(추정 · 일꾼이 스스로 끝나도
+   uvicorn 은 같은 「Child process … died」 줄을 남겨, 진단만으로는 둘을 가르지 못했다).
+   4GB 서버에 DB 2.7GB · 스왑 사용 중이라 디스크가 바쁜 몇 초 동안 일꾼이 늦게 답할 수 있다(추정).
    그 몇 초 때문에 처리 중인 요청까지 버리는 것은 손해가 더 크다.
 
 ⭐ 30초 = gunicorn 의 기본 일꾼 시간 제한과 같은 값. nginx 기본 응답 대기(60초)보다 짧다(서버 nginx 설정값은 확인하지 않음).
@@ -69,7 +70,7 @@ def main(argv=None):
     patched = patch_worker_healthcheck()
     # 로깅 설정은 uvicorn.main 안에서 된다 — 그 전이라 print 로 남긴다(배포 뒤 확인 표지).
     print(f"[serve] 일꾼 생존 확인 {WORKER_HEALTHCHECK_TIMEOUT:g}초" if patched
-          else "[serve] 일꾼 생존 확인 기본값(5초) — 판이 달라 바꾸지 않음", file=sys.stderr, flush=True)
+          else "[serve] 일꾼 생존 확인 시간을 바꾸지 않음(판이 달라 uvicorn 기본값 그대로)", file=sys.stderr, flush=True)
     return uvicorn.main(args=argv)
 
 

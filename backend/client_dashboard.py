@@ -1125,19 +1125,6 @@ def save_analysis(req: SaveAnalysisRequest, current_user: dict = Depends(require
                                 req.shop_products, req.advertiser_data, today, now,
                                 req.report_html or '', author_id=current_user.get("id"))
 
-        # #1: 상세 HTML 저장 (있을 때만 — 빈값으로 기존 저장본을 덮어쓰지 않음)
-        # ⚠️ 2026-12-01: 업체 표가 아니라 **옆 표**(client_detail_html)에 넣는다 — 업체 등록 경로와 같은 함수.
-        #    8/30 에 등록 경로만 옮기고 이 분석 저장 경로가 남아, 분석을 저장할 때마다 업체 한 곳에
-        #    1MB 안팎의 덩어리가 업체 표로 되돌아왔다. 덩어리는 배포 때 이관 작업이 옮길 때까지 남아,
-        #    그 뒤 칸(role · contract_stage …)을 읽는 업체 찾기 · 순위 개요 · 정리함이 모두 지나가야 했다.
-        if req.detail_html:
-            try:
-                from detail_html_store import set_html
-                set_html(conn, req.client_id, req.detail_html)
-                conn.execute("UPDATE clients SET updated_at = ? WHERE id = ?", (now, req.client_id))
-            except Exception as _he:
-                logger.warning(f"[상세HTML] 분석 저장 중 보관 실패(분석 저장은 유효) [{req.client_id}]: {_he}")
-
         # 키워드 업데이트
         cur_kw = conn.execute(
             "SELECT main_keywords FROM clients WHERE id = ?", (req.client_id,)
@@ -1152,7 +1139,35 @@ def save_analysis(req: SaveAnalysisRequest, current_user: dict = Depends(require
                 )
 
         conn.commit()
-        return {"success": True, "message": "분석 결과가 저장되었습니다."}
+
+        # #1: 상세 HTML 저장 (있을 때만 — 빈값으로 기존 저장본을 덮어쓰지 않음)
+        # ⚠️ 2026-12-01: 업체 표가 아니라 **옆 표**(client_detail_html)에 넣는다 — 업체 등록 경로와 같은 함수.
+        #    8/30 에 등록 경로만 옮기고 이 분석 저장 경로가 남아, 분석을 저장할 때마다 업체 한 곳에
+        #    1MB 안팎의 덩어리가 업체 표로 되돌아왔다. 덩어리는 배포 때 이관 작업이 옮길 때까지 남아,
+        #    그 뒤 칸(role · contract_stage …)을 읽는 업체 찾기 · 순위 개요 · 정리함이 모두 지나가야 했다.
+        # ⚠️ 분석 저장을 **먼저 확정(commit)한 뒤 따로** 저장한다(2026-12-01 짝 교차검증 지적).
+        #    같은 트랜잭션에서 옆 표 쓰기가 SQLite 에 트랜잭션 전체를 되돌리게 하면(디스크 가득 등)
+        #    예외를 삼킨 뒤의 commit 이 아무것도 안 남겨, 「저장되었습니다」인데 분석이 사라졌다.
+        html_saved = None
+        if req.detail_html:
+            try:
+                from detail_html_store import set_html
+                set_html(conn, req.client_id, req.detail_html)
+                conn.execute("UPDATE clients SET updated_at = ? WHERE id = ?", (now, req.client_id))
+                conn.commit()
+                html_saved = True
+            except Exception as _he:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                html_saved = False
+                logger.warning(f"[상세HTML] 분석 저장 뒤 상세 HTML 보관 실패(분석은 저장됨) [{req.client_id}]: {_he}")
+
+        out = {"success": True, "message": "분석 결과가 저장되었습니다."}
+        if html_saved is not None:
+            out["detail_html_saved"] = html_saved    # 가산 — 화면은 이 칸을 읽지 않는다
+        return out
     except HTTPException:
         try:
             conn.rollback()

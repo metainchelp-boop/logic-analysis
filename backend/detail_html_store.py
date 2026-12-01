@@ -124,15 +124,31 @@ def migrate_batch(conn, limit: int = 20) -> int:
        DB 가 잠겨 화면이 멈춘다. 조금씩 옮기고 매번 커밋해 잠금을 짧게 끊는다.
     ⚠️ 값을 **먼저 복사하고 그 다음에 비운다** — 순서가 바뀌면 중간에 죽었을 때
        원문이 사라진다.
+    ⚠️ **옮길 값은 쓰기 잠금(BEGIN IMMEDIATE) 안에서 다시 읽는다 (2026-12-01 짝 교차검증 지적).**
+       종전엔 잠금 밖에서 옛 값을 먼저 읽어 두었다가 옮겼다. 그 사이 분석 저장(set_html)이
+       새 HTML 을 옆 표에 넣고 옛 칸을 비우면, 이관이 **읽어 둔 옛 값으로 새 HTML 을 덮었다.**
+       잠금 안에서 다시 읽으면 그 사이 저장된 업체는 옛 칸이 이미 비어 건너뛴다.
+    돌려주는 값 = 처리한 업체 수(옮김 + 그 사이 이미 비어 건너뜀). 0이면 끝.
     """
     ensure_table(conn)
-    rows = conn.execute(
-        "SELECT id, detail_html FROM clients "
-        "WHERE COALESCE(detail_html,'') != '' ORDER BY id LIMIT ?", (limit,)).fetchall()
-    moved = 0
-    for r in rows:
-        cid, html = r[0], r[1]
+    try:
+        if conn.in_transaction:
+            conn.commit()
+    except Exception:
+        pass
+    ids = [r[0] for r in conn.execute(
+        "SELECT id FROM clients "
+        "WHERE COALESCE(detail_html,'') != '' ORDER BY id LIMIT ?", (limit,)).fetchall()]
+    handled = 0
+    for cid in ids:
         try:
+            conn.execute("BEGIN IMMEDIATE")
+            r = conn.execute("SELECT detail_html FROM clients WHERE id=?", (cid,)).fetchone()
+            html = (r[0] if r else "") or ""
+            if not html:
+                conn.rollback()          # 그 사이 다른 저장이 옮겼다 — 옆 표가 더 새 값이다
+                handled += 1
+                continue
             conn.execute(
                 "INSERT INTO client_detail_html(client_id, html, updated_at) "
                 "VALUES (?, ?, datetime('now','localtime')) "
@@ -140,14 +156,14 @@ def migrate_batch(conn, limit: int = 20) -> int:
                 (cid, _pack(html)))
             conn.execute("UPDATE clients SET detail_html='' WHERE id=?", (cid,))
             conn.commit()
-            moved += 1
+            handled += 1
         except Exception as e:
             logger.warning(f"[상세HTML] 이관 실패(건너뜀) [{cid}]: {e}")
             try:
                 conn.rollback()
             except Exception:
                 pass
-    return moved
+    return handled
 
 
 def pending_count(conn) -> int:

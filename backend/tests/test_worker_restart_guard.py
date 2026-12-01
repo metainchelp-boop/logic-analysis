@@ -360,7 +360,8 @@ def test_no_blob_back_into_clients():
     cd = read("backend", "client_dashboard.py")
     sa = _func_src(cd, "save_analysis")
     ok("분석 저장(/api/cd/analyze)이 옆 표 함수 set_html 을 쓴다", "set_html(conn, req.client_id, req.detail_html)" in sa)
-    ok("…실패해도 분석 저장은 그대로(경고만)", "except Exception as _he" in sa and "logger.warning" in sa)
+    ok("…분석을 먼저 확정한 뒤 상세 HTML 을 따로 저장한다", 0 <= sa.find("conn.commit()") < sa.find("set_html(conn"),
+       "같은 트랜잭션이면 옆 표 실패가 분석까지 되돌린다")
 
 
 def test_set_html_behaviour():
@@ -379,6 +380,138 @@ def test_set_html_behaviour():
         got = st.get_html(conn, 7)
         ok("옆 표에서 그대로 읽힌다", got.endswith("<p>새</p>") and len(got) > 500000, str(len(got)))
         conn.close()
+
+
+def test_save_analysis_real():
+    """실제 경로(/api/cd/analyze) — 옆 표 쓰기가 트랜잭션 전체를 되돌려도 분석은 남는다(짝 교차검증 지적)."""
+    try:
+        import asyncio
+        import httpx
+        from fastapi import FastAPI
+    except Exception as e:
+        ok("FastAPI · httpx 를 불러올 수 있다(게이트 앞 단계가 설치한다)", False, repr(e))
+        return
+    tmp = tempfile.mkdtemp(prefix="wrg-save-")
+    db = os.path.join(tmp, "t.db")
+    os.environ["DB_PATH"] = db
+    os.environ.setdefault("REPORTS_DIR", os.path.join(tmp, "reports"))
+    os.environ.setdefault("DEFAULT_ADMIN_PASSWORD", "test-only-not-a-secret")
+    import auth
+    import clients as clmod
+    import client_dashboard as cd
+    import detail_html_store as st
+    cd.DB_PATH = db
+    clmod.DB_PATH = db
+    clmod.init_clients_db()
+    cd.init_client_dashboard_db()
+    c = sqlite3.connect(db)
+    old = "<div>" + ("옛" * 400000) + "</div>"          # 1MB 안팎 옛 덩어리
+    c.execute("INSERT INTO clients (id, name, created_by, role, detail_html) VALUES (7, '시험 업체', 1, 'advertiser', ?)", (old,))
+    c.commit()
+    c.close()
+
+    app = FastAPI()
+    app.include_router(cd.router)
+    app.dependency_overrides[auth.get_current_user] = lambda: {"id": 1, "username": "u1", "role": "manager", "name": "시험"}
+
+    async def _post(body):
+        tr = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=tr, base_url="http://t") as cl:
+            return await cl.post("/api/cd/analyze", json=body)
+
+    def post(body):
+        return asyncio.run(_post(body))
+
+    def rows(kw):
+        k = sqlite3.connect(db)
+        try:
+            return k.execute("SELECT COUNT(*) FROM client_analyses WHERE client_id=7 AND keyword=?", (kw,)).fetchone()[0]
+        finally:
+            k.close()
+
+    r = post({"client_id": 7, "keyword": "가", "detail_html": "<p>새 상세 HTML</p>" * 50})
+    j = r.json()
+    ok("평소: 200 · 저장됨 · 상세 HTML 보관됨", r.status_code == 200 and j.get("success") is True
+       and j.get("detail_html_saved") is True, str(j)[:200])
+    ok("평소: 분석 1행", rows("가") == 1)
+    k = sqlite3.connect(db)
+    left = k.execute("SELECT length(detail_html) FROM clients WHERE id=7").fetchone()[0]
+    got = st.get_html(k, 7)
+    ok("평소: 업체 표의 옛 덩어리를 비운다", left == 0, str(left))
+    ok("평소: 옆 표에서 새 HTML 이 읽힌다", got.startswith("<p>새 상세 HTML</p>"), got[:40])
+    # 옆 표 쓰기가 트랜잭션 전체를 되돌리게 한다(디스크 가득 · 잠금 문제와 같은 모양)
+    k.execute("CREATE TRIGGER wrg_ins BEFORE INSERT ON client_detail_html BEGIN SELECT RAISE(ROLLBACK, 'wrg 시험'); END")
+    k.execute("CREATE TRIGGER wrg_upd BEFORE UPDATE ON client_detail_html BEGIN SELECT RAISE(ROLLBACK, 'wrg 시험'); END")
+    k.commit()
+    k.close()
+    r = post({"client_id": 7, "keyword": "나", "detail_html": "<p>또 다른 HTML</p>"})
+    j = r.json()
+    ok("옆 표 실패: 그래도 200 · 저장됨 · 상세 HTML 보관 실패를 알린다", r.status_code == 200 and j.get("success") is True
+       and j.get("detail_html_saved") is False, str(j)[:200])
+    ok("옆 표 실패: **분석 행은 남는다**(종전 순서였다면 0행)", rows("나") == 1, str(rows("나")))
+    k = sqlite3.connect(db)
+    ok("옆 표 실패: 앞서 보관한 HTML 은 그대로", st.get_html(k, 7).startswith("<p>새 상세 HTML</p>"))
+    k.close()
+    r = post({"client_id": 7, "keyword": "다"})
+    ok("상세 HTML 없이 저장하면 그 칸을 내지 않는다(종전 응답 그대로)", r.status_code == 200
+       and "detail_html_saved" not in r.json() and rows("다") == 1, str(r.json())[:200])
+
+
+class _Rows:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def fetchall(self):
+        return list(self._rows)
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+
+def test_migrate_race():
+    """기동 이관이 옛 값을 읽은 뒤 분석 저장이 끼어들어도, 이관이 새 HTML 을 옛 값으로 덮지 않는다."""
+    import detail_html_store as st
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "m.db")
+        c = sqlite3.connect(path, timeout=5)
+        c.execute("CREATE TABLE clients (id INTEGER PRIMARY KEY, name TEXT, detail_html TEXT DEFAULT '')")
+        c.execute("INSERT INTO clients VALUES (5, 'x', '<p>옛 값</p>'), (6, 'y', '<p>6 옛 값</p>')")
+        c.commit()
+        other = sqlite3.connect(path, timeout=5)
+        fired = {"n": 0}
+
+        class Proxy:
+            def __init__(self, conn):
+                self.c = conn
+
+            def execute(self, sql, *a):
+                cur = self.c.execute(sql, *a)
+                if "!= ''" in sql and "LIMIT" in sql and not fired["n"]:
+                    rows = cur.fetchall()
+                    fired["n"] = 1
+                    st.set_html(other, 5, "<p>새 값</p>")     # 그 사이 분석 저장(다른 연결 · 확정)
+                    other.commit()
+                    return _Rows(rows)
+                return cur
+
+            def commit(self):
+                self.c.commit()
+
+            def rollback(self):
+                self.c.rollback()
+
+            @property
+            def in_transaction(self):
+                return self.c.in_transaction
+
+        n = st.migrate_batch(Proxy(c), limit=10)
+        ok("끼어든 저장이 있어도 이관이 끝까지 돈다(처리 2곳)", n == 2, str(n))
+        ok("끼어든 새 HTML 을 옛 값으로 덮지 않는다", st.get_html(c, 5) == "<p>새 값</p>", st.get_html(c, 5))
+        ok("끼어들지 않은 업체는 그대로 옮긴다", st.get_html(c, 6) == "<p>6 옛 값</p>")
+        ok("옛 칸은 모두 비었다", c.execute("SELECT COUNT(*) FROM clients WHERE detail_html != ''").fetchone()[0] == 0)
+        ok("다시 돌리면 0(끝)", st.migrate_batch(c, limit=10) == 0)
+        other.close()
+        c.close()
 
 
 # ==================================================================
@@ -402,6 +535,8 @@ if __name__ == "__main__":
     print("③ 분석 저장의 상세 HTML 은 옆 표로")
     test_no_blob_back_into_clients()
     test_set_html_behaviour()
+    test_save_analysis_real()
+    test_migrate_race()
     print("④ 게이트 등록")
     test_gate_registered()
     print(f"\n통과 {_pass} · 실패 {_fail}")
