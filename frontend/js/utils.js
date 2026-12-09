@@ -79,7 +79,9 @@ function _handleResponse(r) {
             //    번호는 브라우저 개발자 도구와 서버 기록에 그대로 남는다.
             toast.error('서버에 문제가 생겼습니다. 잠시 뒤 다시 해 주세요.');
         }
-        return r.json().catch(function() { return { success: false, detail: '요청 실패 (' + status + ')' }; })
+        // 2026-12-09 대표 「바꾸기」 — 응답 본문이 JSON 이 아닐 때(빈 응답 · 웹 서버 오류 화면 등) 화면에 뜨던
+        //    「요청 실패 (번호)」도 번호 없이 쉬운 말로. 번호는 detailStatus 와 개발자 도구에 남긴다.
+        return r.json().catch(function() { return { success: false, detail: '요청을 처리하지 못했습니다. 잠시 뒤 다시 해 주세요.', detailStatus: status }; })
             .then(function(body) {
                 if (body && typeof body === 'object' && !body.hasOwnProperty('success')) {
                     body.success = false;
