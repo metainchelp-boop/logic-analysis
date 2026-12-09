@@ -75,7 +75,9 @@ function _handleResponse(r) {
         } else if (status === 403) {
             toast.error('접근 권한이 없습니다.');
         } else if (status >= 500) {
-            toast.error('서버 오류가 발생했습니다. (' + status + ')');
+            // 2026-12-09 대표 「바꾸기」 — 괄호 안 상태 번호는 직원에게 뜻이 없어 쉬운 말로만 알린다(쉬운 말 쓰기 지침).
+            //    번호는 브라우저 개발자 도구와 서버 기록에 그대로 남는다.
+            toast.error('서버에 문제가 생겼습니다. 잠시 뒤 다시 해 주세요.');
         }
         return r.json().catch(function() { return { success: false, detail: '요청 실패 (' + status + ')' }; })
             .then(function(body) {
