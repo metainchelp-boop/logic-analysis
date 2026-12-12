@@ -42,7 +42,7 @@ from seo_generate import router as seo_generate_router, init_seo_db
 from collector import router as collector_router, init_collector_db
 import rank_link
 from rank_link import init_rank_link_db
-from datalab import analyze_datalab
+from datalab import analyze_datalab, get_proposal_search_trend
 
 logger = logging.getLogger(__name__)
 
@@ -1463,6 +1463,18 @@ def keyword_bid_estimate(req: BidEstimateRequest, current_user: dict = Depends(g
     except Exception as e:
         logger.error(f"입찰가 추정 조회 실패: {e}")
         return {"success": False, "detail": "입찰가 추정 조회 중 오류가 발생했습니다."}
+
+
+class ProposalSearchTrendRequest(BaseModel):
+    keyword: str
+
+
+@app.post("/api/keyword/search-trend")
+def proposal_search_trend(req: ProposalSearchTrendRequest, current_user: dict = Depends(get_current_user)):
+    keyword = req.keyword.strip()
+    if not 1 <= len(keyword) <= 100 or not keyword.isprintable():
+        raise HTTPException(status_code=400, detail="키워드를 1~100자로 입력해 주세요.")
+    return {"success": True, "data": get_proposal_search_trend(keyword)}
 
 
 @app.post("/api/keyword/volume")

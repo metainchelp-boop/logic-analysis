@@ -774,6 +774,8 @@ def get_keyword_volume(keywords: List[str]) -> List[Dict]:
     Returns: [
         {
             "keyword": "키워드",
+            "matchedKeyword": 검색광고 원본의 일치 검색어,
+            "rawMonthlyPcQcCnt", "rawMonthlyMobileQcCnt": 원래 값(정수·미만 표기·None),
             "monthlyPcQcCnt": PC 월간 검색수,
             "monthlyMobileQcCnt": 모바일 월간 검색수,
             "monthlyAvePcClkCnt": PC 평균 클릭수,
@@ -841,9 +843,12 @@ def get_keyword_volume(keywords: List[str]) -> List[Dict]:
                 rel_keyword = kd.get("relKeyword", "")
                 _matched = _req_map.get(_norm_kw(rel_keyword))
                 if _matched is not None:
-                    rel_keyword = _matched   # 화면·저장은 사용자 입력 표기로 통일
                     results.append({
-                        "keyword": rel_keyword,
+                        "keyword": _matched,  # 기존 화면에는 요청한 표기
+                        "matchedKeyword": rel_keyword,
+                        # 기존 집계의 정수 계약과 별도로 미만 표기·0·누락을 보존한다.
+                        "rawMonthlyPcQcCnt": kd.get("monthlyPcQcCnt"),
+                        "rawMonthlyMobileQcCnt": kd.get("monthlyMobileQcCnt"),
                         "monthlyPcQcCnt": _safe_int(kd.get("monthlyPcQcCnt")),
                         "monthlyMobileQcCnt": _safe_int(kd.get("monthlyMobileQcCnt")),
                         "monthlyAvePcClkCnt": _safe_float(kd.get("monthlyAvePcClkCnt")),
