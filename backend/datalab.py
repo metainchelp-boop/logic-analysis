@@ -7,7 +7,7 @@ import logging
 import time
 import threading
 import requests
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from collections import defaultdict
 
 logger = logging.getLogger(__name__)
@@ -986,6 +986,57 @@ def _search_points(data: dict) -> list:
 
 def _search_sum(data: dict) -> float:
     return round(sum(p["ratio"] for p in _search_points(data)), 2)
+
+
+def get_proposal_search_trend(keyword: str):
+    """통합검색 일간 상대지수 28일을 같은 7일씩 묶는다. 자료가 빠지면 None."""
+    keyword = keyword.strip()
+    if not keyword or not DATALAB_SEARCH_CLIENT_ID or not DATALAB_SEARCH_CLIENT_SECRET:
+        return None
+    last = datetime.now(timezone(timedelta(hours=9))).date() - timedelta(days=1)
+    start = last - timedelta(days=27)
+    key = f"proposal-search-v1|{last}|{keyword}"
+    cached = _cache_get(key)
+    if cached is not None:
+        return cached
+
+    # 같은 조회 기간·키워드의 일간 값끼리만 비교한다. 쇼핑 클릭 추이와는 원천이 다르다.
+    result = _datalab_search_post(_search_body(keyword, start.isoformat(), last.isoformat(), "date"))
+    if (not isinstance(result, dict) or result.get("startDate") != start.isoformat()
+            or result.get("endDate") != last.isoformat() or result.get("timeUnit") != "date"):
+        return None
+    groups = result.get("results")
+    if not isinstance(groups, list) or len(groups) != 1 or not isinstance(groups[0], dict):
+        return None
+    group = groups[0]
+    if group.get("title") != keyword or group.get("keywords") != [keyword]:
+        return None
+    points = group.get("data")
+    if not isinstance(points, list) or len(points) != 28:
+        return None
+
+    by_day = {}
+    for point in points:
+        if not isinstance(point, dict) or not isinstance(point.get("period"), str):
+            return None
+        ratio = point.get("ratio")
+        if type(ratio) not in (int, float) or not 0 <= ratio <= 100:
+            return None
+        by_day[point["period"]] = ratio
+
+    dates = [(start + timedelta(days=i)).isoformat() for i in range(28)]
+    if set(by_day) != set(dates):
+        return None
+    weeks = []
+    for offset in range(0, 28, 7):
+        week = dates[offset:offset + 7]
+        weeks.append({"from": week[0], "to": week[-1],
+                      "ratio": round(sum(by_day[day] for day in week) / len(week), 1)})
+
+    out = {"source": "NAVER_DATALAB_SEARCH", "keyword": keyword, "startDate": dates[0],
+           "endDate": dates[-1], "weeks": weeks}
+    _cache_set(key, out)
+    return out
 
 
 def get_search_trend(keyword: str) -> dict:

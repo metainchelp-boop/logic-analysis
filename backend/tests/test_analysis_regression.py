@@ -157,6 +157,29 @@ def test_match_item_rejects_wrong_store_product():
         f"오매칭 재발! 같은 스토어 다른 상품을 잡음: {rd.get('product_name')!r}"
 
 
+def test_keyword_volume_preserves_reportable_counts():
+    from unittest.mock import Mock, patch
+
+    response = Mock(status_code=200)
+    response.json.return_value = {"keywordList": [
+        {"relKeyword": "ABC조명부품", "monthlyPcQcCnt": 800, "monthlyMobileQcCnt": 900},
+        {"relKeyword": "ABC조명", "monthlyPcQcCnt": "< 10", "monthlyMobileQcCnt": 0},
+        {"relKeyword": "천가방", "monthlyMobileQcCnt": 10},
+    ]}
+    with patch.multiple(nc, SEARCHAD_API_KEY="k", SEARCHAD_SECRET_KEY="s", SEARCHAD_CUSTOMER_ID="c"), \
+            patch.object(nc.requests, "get", return_value=response):
+        rows = nc.get_keyword_volume(["abc 조명", "천 가방", "없는검색어"])
+
+    assert [r["keyword"] for r in rows] == ["abc 조명", "천 가방"]
+    assert [r["matchedKeyword"] for r in rows] == ["ABC조명", "천가방"]
+    assert [(r["rawMonthlyPcQcCnt"], r["rawMonthlyMobileQcCnt"]) for r in rows] == [
+        ("< 10", 0), (None, 10),
+    ]
+    assert [(r["monthlyPcQcCnt"], r["monthlyMobileQcCnt"]) for r in rows] == [
+        (10, 0), (0, 10),
+    ]
+
+
 def test_keyword_volume_contract_fields():
     """계약 가드: get_keyword_volume이 제안서·ERP가 소비하는 필드
     (monthlyPcQcCnt/monthlyMobileQcCnt/compIdx)를 항상 내보낸다.
