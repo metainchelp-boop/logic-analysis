@@ -1003,7 +1003,7 @@ jobs:
         if: ${{ github.event.inputs.proposal_probe == 'fans' }}
         uses: appleboy/ssh-action@v1.0.3
         env:
-          DX_GZ: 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
+          DX_GZ: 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
         with:
           envs: DX_GZ
           host: ${{ secrets.VPS_HOST }}
@@ -1084,6 +1084,10 @@ jobs:
             anc = collections.Counter()
             depth = collections.Counter()
             btn = collections.Counter()
+            bseq = collections.Counter()
+            spot_b = collections.Counter()
+            btn_stores = {}
+            import hashlib
             spot = collections.Counter()
             spent = []
 
@@ -1106,6 +1110,8 @@ jobs:
                 c["본 것"] += 1
                 has = "관심고객" in html
                 c["「관심고객」 글자 있음"] += 1 if has else 0
+                mo = re.search(r"<meta[^>]+property=[\"']og:title[\"'][^>]*content=\"([^\"]*)\"", html)
+                store_id = hashlib.sha256((mo.group(1).rsplit(" : ", 1)[-1] if mo else "").encode("utf-8")).hexdigest()[:12]
                 if has and hasattr(de, "_Tokens"):
                     try:
                         tp = de._Tokens()
@@ -1121,9 +1127,27 @@ jobs:
                             head = ("꼴맞음" if okm else "꼴아님") + (" 안보임" if tt[2] else "")
                             sig[head + " | " + " ".join(back) + " [글] " + " ".join(fwd)] += 1
                             if okm and hasattr(de, "_button_text"):
-                                bt = de._button_text(tks, ti + 4)
-                                btn[bt if bt in ("알림받기", "+알림받기") else "기타: " + mask_text(bt[:12])] += 1
+                                seq, texts = [], []
+                                for u in tks[ti + 2:ti + 40]:
+                                    if u[0] == "T":
+                                        x = re.sub(r"\s+", "", u[1])
+                                        texts.append(x)
+                                        seq.append(("T안보임" if u[2] else "T") + str(len(x)))
+                                    else:
+                                        seq.append(u[0] + ":" + re.sub(r"[^a-z0-9]", "?", str(u[1]))[:10])
+                                    if u[0] == "E" and u[1] == "button":
+                                        break
+                                bseq[" ".join(seq)] += 1
+                                key = " | ".join(texts)[:60]
+                                btn[key] += 1
+                                btn_stores.setdefault(key, set()).add(store_id)
                                 spot["그 자리" if de._is_fans_spot(tks, ti) else "그 자리 아님"] += 1
+                                keep_pin = de._FANS_BUTTON_TEXTS
+                                de._FANS_BUTTON_TEXTS = ("",)
+                                try:
+                                    spot_b["단추 글을 안 볼 때 그 자리" if de._is_fans_spot(tks, ti) else "단추 글을 안 봐도 그 자리 아님"] += 1
+                                finally:
+                                    de._FANS_BUTTON_TEXTS = keep_pin
                             if ti and tks[ti - 1][0] == "S" and tks[ti - 1][2] is not None:
                                 an = tks[ti - 1][2]
                                 anc[head + " · " + ",".join(sorted(set(an)))] += 1
@@ -1188,7 +1212,15 @@ jobs:
             for s, n in anc.most_common(8):
                 print("   " + str(n) + "회 | " + s)
             print("  [조상 깊이 분포] " + str(dict(sorted(depth.items()))))
-            print("  [단추의 첫 글] " + str(dict(btn)))
+            print("  [글 다음부터 단추가 닫힐 때까지의 토막 모양 상위 6 — 태그 이름과 글 길이만]")
+            for s, n in bseq.most_common(6):
+                print("   " + str(n) + "회 | " + s[:300])
+            print("  [단추 안의 글 — 200회 이상이고 서로 다른 스토어 20곳 이상에서 똑같이 나온 글만 원문(화면 공통 문구) · 그 밖은 가림]")
+            for s, n in btn.most_common(6):
+                stores = len(btn_stores.get(s, ()))
+                shown = s if (n >= 200 and stores >= 20) else mask_text(s)
+                print("   " + str(n) + "회 · 스토어 " + str(stores) + "곳 | " + shown)
+            print("  [단추 글을 안 볼 때] " + str(dict(spot_b)))
             print("  [운영 자리 판정] " + str(dict(spot)))
             conn.close()
             PY
