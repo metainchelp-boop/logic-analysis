@@ -418,6 +418,26 @@ ok(kf.other_item_with_main("컵라면", {"name": "스테인리스 캠핑 컵 300
 HAN = {"name": "", "store": "예시한우곰탕", "category": "식품 > 냉동/간편조리식품 > 국/탕/찌개", "categoryLeaf": "국/탕/찌개"}
 ok(gg.reason("사리곰탕") == "other_form" and gg.reason("곰탕라면") == "other_form" and gg.reason("곰탕면") == "other_form"
    and kf.other_item_with_main("곰탕칼국수", HAN, "곰탕") == "other_form", "L3: 곰탕 쪽 판정은 그대로 — 사리곰탕 · 곰탕라면 · 곰탕칼국수 · 곰탕면")
+# 독립 확인 3차 L3 — 앞에 붙은 면 이름은 **먹는 것 앞이면 품목을 바꾼다**(우동밀키트 ≠ 스테이크 밀키트). 도구·그릇 앞에서만 쓰임새다.
+KIT = {"name": "스테이크 밀키트 2인분", "category": "식품 > 냉동/간편조리식품 > 밀키트", "categoryLeaf": "밀키트"}
+ok(kf.other_item_with_main("우동밀키트", KIT, "밀키트") == "other_form" and kf.other_item_with_main("칼국수밀키트", KIT, "밀키트") == "other_form"
+   and kf.Gate(KIT, "밀키트", today=D14).reason("우동밀키트") is not None,
+   "L3(3차): 식품 — 앞에 붙은 면 이름은 다른 상품이다(우동밀키트 · 칼국수밀키트)")
+ok(kf.other_item_with_main("스테이크밀키트", KIT, "밀키트") is None and kf.other_item_with_main("캠핑밀키트", KIT, "밀키트") is None
+   and kf.other_item_with_main("우동밀키트", dict(KIT, name="우동 밀키트 2인분"), "밀키트") is None,
+   "L3(3차): 식품 — 같은 상품을 부르는 말 · 면 이름이 아닌 말 · 상품 쪽에 그 면이 있으면 통과")
+ok(kf.other_item_with_main("라면냄비", {"name": "통3중 스테인리스 냄비"}, "냄비") is None
+   and kf.other_item_with_main("국수그릇", {"name": "도자기 그릇 세트"}, "그릇") is None
+   and kf.other_item_with_main("우동밀키트", {"name": "스테이크 밀키트"}, "밀키트") == "other_form"
+   and kf.other_item_with_main("면수건", {"name": "호텔 수건 10장", "category": "생활/건강 > 욕실용품 > 수건"}, "수건") is None,
+   "L3(3차): 분류를 모르면 메인 키워드가 도구·그릇 말일 때만 쓰임새로 본다 · 앞에 붙은 '면'은 소재")
+TTEOK = {"name": "국물 떡볶이 밀키트", "category": "식품 > 냉동/간편조리식품 > 떡볶이"}
+STOCK = {"name": "진한 멸치 육수 1L", "category": "식품 > 소스/드레싱 > 육수"}
+ok(kf.other_item_with_main("라면떡볶이", TTEOK, "떡볶이") == "other_form" and kf.other_item_with_main("우동전골", {"name": "소고기 전골"}, "전골") == "other_form"
+   and kf.other_item_with_main("국수육수", STOCK, "육수") is None and kf.other_item_with_main("라면김치", {"name": "포기김치 3kg"}, "김치") is None
+   and kf.other_item_with_main("라면냄비세트", {"name": "양수 냄비 세트"}, "냄비세트") is None,
+   "L3(3차): 먹는 것 — 면에 곁들이는 것(육수 · 김치)만 쓰임새, 그 밖(떡볶이 · 전골)은 다른 상품 · '냄비세트'는 도구")
+ok(kf._is_food(KIT) is True and kf._is_food(POT) is False and kf._is_food({"name": "x"}) is None, "L3(3차): 먹는 것인지는 분류 맨 위로 본다(없으면 모름)")
 
 print(f"keyword_fit: {passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

@@ -123,7 +123,7 @@ AUDIENCE_GROUPS = (
     ("강아지", "반려견", "애견", "펫"),
     ("고양이", "반려묘"),
 )
-#: 뒤에 붙으면 면 요리인 말(두 글자 이상) — 자리는 _noodle_word 가 본다. '사리'·'면'은 글자 겹침 오탐이 커서 따로 본다.
+#: 면 요리 이름(두 글자 이상) — 뒤에 붙으면 늘 면, 앞에 붙으면 쓰임새가 분명할 때만 빼고 면(_noodle_word · _front_noodle_is_dish). '사리'·'면'은 글자 겹침 오탐이 커서 따로 본다.
 NOODLE_WORDS = ("컵라면", "칼국수", "라면", "국수", "우동")
 
 _UNIT_RX = re.compile(r"\d+(?:\.\d+)?\s*(?:kg|g|ml|l|개입|개|팩|병|box|박스|인분|매|장|cm|mm)?", re.I)
@@ -401,23 +401,61 @@ def _attached_sides(candidate, keyword: str):
     return [(pc, after) for pc, after in ((c[:i], False), (c[i + len(main):], True)) if pc]
 
 
-def _noodle_word(piece: str, after: bool) -> str:
+#: 메인 키워드가 이런 말로 끝나면 먹는 것이 아니라 도구·그릇이다 — 상품 분류를 모를 때만 본다(_front_noodle_is_dish).
+NONFOOD_HEADS = ("냄비", "그릇", "면기", "솥", "팬", "용기", "접시", "볼", "컵", "젓가락", "포트", "받침", "뚜껑", "집게", "국자",
+                 "채반", "제면기", "조리기", "쿠커", "기계", "봉투", "포장지", "스티커")
+#: 메인 키워드가 이런 말로 끝나면 앞에 붙은 면 이름은 「그 면에 쓰는」이라는 쓰임새다 — 면에 곁들이는 것('국수육수' · '라면김치').
+#: 뜻이 갈리는 말('스프' — 라면스프와 양송이스프는 다른 상품)은 넣지 않는다.
+NOODLE_SIDE_HEADS = ("육수", "국물", "장국", "다시", "고명", "토핑", "건더기", "김치", "단무지", "양념", "양념장", "소스")
+
+
+def _is_food(product: dict):
+    """상품이 먹는 것인가 — True · False · None(분류를 모른다). 네이버 분류 경로의 맨 위가 '식품'이면 먹는 것이다."""
+    top = re.split(r"\s*>\s*", str(product.get("category") or "").strip())[0].strip()
+    if not top:
+        return None
+    return top.startswith("식품")
+
+
+def _front_noodle_is_dish(product: dict, main: str) -> bool:
+    """메인 키워드 **앞에** 붙은 면 이름이 품목을 바꾸는가 — 기본은 「바꾼다」이고, 쓰임새가 분명할 때만 아니다.
+
+    · 먹는 것이 아니면(분류가 주방용품 등) 쓰임새다 — '라면냄비'·'국수그릇'은 그 냄비·그릇 그대로다.
+    · 면에 곁들이는 것(NOODLE_SIDE_HEADS)이면 쓰임새다 — '국수육수'는 육수다.
+    · 분류를 모르면 메인 키워드가 도구·그릇 말(NONFOOD_HEADS · '○○세트' 포함)로 끝날 때 쓰임새로 본다.
+    · 그 밖의 먹는 것은 품목이 바뀐다 — '우동밀키트'·'칼국수밀키트'는 스테이크 밀키트와, '라면떡볶이'는 떡볶이와 다른 상품이다.
+      모르면 넣지 않는 쪽이 안전하다(엉뚱한 상품의 말을 권하는 것이 권할 말 하나를 빼는 것보다 나쁘다).
+    """
+    food = _is_food(product)
+    if food is False:
+        return False
+    if main.endswith(NOODLE_SIDE_HEADS):
+        return False
+    if food is None:
+        base = main[:-2] if main.endswith("세트") and len(main) > 2 else main
+        if base.endswith(NONFOOD_HEADS):
+            return False
+    return True
+
+
+def _noodle_word(piece: str, after: bool, front_is_dish: bool = False) -> str:
     """붙은 말이 면 요리를 뜻하는가 — 맞은 말을 돌려준다(아니면 '').
 
     우리말 합친 말은 뒤에 오는 말이 그 물건이다('곰탕라면'은 라면 · '라면냄비'는 냄비).
-    · '라면'·'국수'·'우동'·'칼국수'·'컵라면' — **뒤에 붙었을 때만** 면이다('곰탕라면' · '쌀국수').
-      앞에 붙으면 쓰임새일 뿐이다('라면냄비' · '국수그릇' · '우동육수') — 메인 키워드 상품 그대로다.
+    · '라면'·'국수'·'우동'·'칼국수'·'컵라면' — **뒤에 붙으면** 늘 면이다('곰탕라면' · '쌀국수').
+      **앞에 붙으면** 쓰임새가 분명할 때(도구·그릇 · 면에 곁들이는 것 — '라면냄비' · '국수그릇' · '국수육수')만 빼고 품목을 바꾼다
+      (``front_is_dish`` — '우동밀키트' · '라면떡볶이').
     · '사리' — 그 말 자체이거나 '○면사리'·'사리면'일 때만('사리곰탕' · '라면사리'). 앞뒤 어느 쪽이든 본다. '고사리'는 나물이다.
     · '면' — **뒤에 붙은** 한 글자일 때만('곰탕면'). 앞에 붙은 '면'은 소재다('면수건' · '면행주').
     """
     if piece == "사리" or piece.endswith("면사리") or piece == "사리면":
         return "사리"
-    if not after:
+    if not after and not front_is_dish:
         return ""
     for w in NOODLE_WORDS:
         if w in piece:
             return w
-    if piece == "면":
+    if piece == "면" and after:
         return "면"
     return ""
 
@@ -454,7 +492,8 @@ def other_item_with_main(candidate, product: dict, keyword: str):
     ① 주재료(고기)가 상품 쪽과 다르다 → other_variety   ('닭곰탕' ← 한우곰탕 · 상품 쪽 주재료를 알 때만)
     ② 먹는 대상이 다르다           → other_variety   ('아이곰탕' · '강아지육포' ← 상품 쪽에 그 대상이 없음)
     ③ 면·라면 이름이다             → other_form      ('사리곰탕' · '곰탕라면' ← 상품 쪽에 면이 없음)
-       면 이름이 **앞에** 붙은 말은 쓰임새라 보지 않는다('라면냄비' · '국수그릇' 은 통과).
+       면 이름이 **앞에** 붙은 말도 다른 상품이다('우동밀키트' ← 스테이크 밀키트).
+       도구·그릇 · 면에 곁들이는 것 앞이면 쓰임새라 통과한다('라면냄비' · '국수그릇' · '국수육수') — _front_noodle_is_dish.
     """
     pieces = _attached_sides(candidate, keyword)
     if not pieces:
@@ -462,6 +501,7 @@ def other_item_with_main(candidate, product: dict, keyword: str):
     main = strip_modifiers(keyword) or nospace(keyword)
     ctx = _context(product)
     own_kinds = _meat_kinds_of_product(ctx, main)
+    front_is_dish = _front_noodle_is_dish(product, main)
     for pc, after in pieces:
         if pc in ctx:
             continue   # 붙은 말이 상품 쪽에 그대로 있다 — 같은 상품을 부르는 말
@@ -472,7 +512,7 @@ def other_item_with_main(candidate, product: dict, keyword: str):
                     if any(pc == w or pc == w + "용" or (len(w) >= 3 and w in pc) for w in g)), None)
         if grp and not any(w in ctx for w in grp):
             return "other_variety"
-        noodle = _noodle_word(pc, after)
+        noodle = _noodle_word(pc, after, front_is_dish)
         if noodle and noodle not in ctx and noodle not in main:
             return "other_form"
     return None

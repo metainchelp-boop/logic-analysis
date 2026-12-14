@@ -79,6 +79,22 @@ class CategoryPopularKeywordsTests(unittest.TestCase):
         self.assertEqual(by[FIRST[0]]["currentIndex"], 0)   # 줄은 왔고 값이 비었다 — 데이터랩이 답한 0
         self.assertEqual(len(by), 9)
 
+    def test_rows_for_other_titles_are_not_an_answer(self):
+        """독립 확인 3차 L4 — 물은 키워드의 줄은 하나도 없고 다른 제목의 줄만 온 응답은 「못 받은 것」이다."""
+        stray = {"results": [{"title": "묻지않은말", "keyword": ["묻지않은말"],
+                              "data": [{"period": "2026-10-01", "ratio": 50}, {"period": "2026-11-01", "ratio": 80}]}]}
+        with patch.object(datalab, "_datalab_post", return_value=stray):
+            self.assertEqual(datalab.get_category_popular_keywords("메인말", "50000006", RELATED), {})
+            self.assertEqual(datalab.get_category_popular_keywords("메인말", "50000006", RELATED,
+                                                                   sub_cid="50000145", sub_name="예시분류"), {})
+        answers = iter([None, stray])   # 첫 묶음은 제대로 · 둘째 묶음은 엉뚱한 줄만
+
+        def post(endpoint, body):
+            return rows_for(body) if next(answers) is None else stray
+        with patch.object(datalab, "_datalab_post", side_effect=post):
+            got = datalab.get_category_popular_keywords("메인말", "50000006", RELATED)
+        self.assertEqual({p["keyword"] for p in got["popular"]}, set(FIRST))
+
     def test_subcategory_falls_back_then_gives_up_without_answer(self):
         calls = []
 
@@ -129,7 +145,28 @@ class QuotaExhaustedTests(unittest.TestCase):
         self.assertTrue(out["datalab"].get("categoryDefaulted"))
         self.assertEqual(out["facts"]["datalab"]["categoryPopular"], [])
         self.assertEqual(out["facts"]["datalab"]["rising"], [])
-        self.assertFalse([k for k in self.store if k.endswith("#catkw")])
+        self.assertFalse([k for k in self.store if "#catkw" in k])
+
+    def test_value_kept_by_the_old_version_is_not_read(self):
+        """독립 확인 3차 L4 — 종전 판이 못 받고도 지수 0 으로 채워 보관한 값('…#catkw')은 새 판이 읽지 않는다."""
+        self.assertNotEqual(datalab.CATKW_CACHE_SUFFIX, "#catkw")
+        poison = {"popular": [{"keyword": r["keyword"], "volume": r["totalVolume"], "growth": 0, "currentIndex": 0} for r in RELATED],
+                  "rising": []}
+        asked = []
+
+        def old_store(key):
+            asked.append(key)
+            return poison if key.endswith("#catkw") else self.store.get(key)
+        with patch.object(datalab, "_cache_get", side_effect=old_store), \
+                patch.object(datalab, "datalab_quota_exhausted", return_value=True):
+            got = datalab.analyze_datalab("메인말", "식품", RELATED, "축산물", "")
+            out = proposal_v3.enrich(self.payload(), api_key="", fetch=self.fetchers())
+        self.assertEqual(self.http.call_count, 0)
+        self.assertNotIn("categoryKeywords", got)
+        self.assertNotIn("categoryRefilled", out["datalab"])
+        self.assertEqual(out["facts"]["datalab"]["categoryPopular"], [])
+        self.assertFalse([k for k in asked if k.endswith("#catkw")])          # 옛 이름은 묻지도 않는다
+        self.assertTrue([k for k in asked if k.endswith(datalab.CATKW_CACHE_SUFFIX)])
 
     def test_proposal_refill_with_answer_is_marked_and_cached(self):
         post = only_keyword_lists(rows_for)
@@ -139,7 +176,8 @@ class QuotaExhaustedTests(unittest.TestCase):
         self.assertEqual(out["datalab"].get("categoryRefilled"), "식품")
         self.assertNotIn("categoryDefaulted", out["datalab"])
         self.assertTrue(out["facts"]["datalab"]["categoryPopular"])
-        self.assertEqual(len([k for k in self.store if k.endswith("#catkw")]), 1)
+        self.assertEqual(len([k for k in self.store if k.endswith(datalab.CATKW_CACHE_SUFFIX)]), 1)
+        self.assertFalse([k for k in self.store if k.endswith("#catkw")])   # 옛 이름으로는 적지 않는다
 
 
 if __name__ == "__main__":

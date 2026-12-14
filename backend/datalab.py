@@ -694,6 +694,10 @@ def get_yoy_growth_from_trend(trend_data: dict) -> dict:
 
 
 # ==================== 카테고리 인기 키워드 ====================
+#: 분류 인기 키워드 보관 이름의 끝 — 값의 뜻이 바뀌면 숫자를 올려 옛 보관값을 읽지 않게 한다('#catkw' = 못 받은 것을 지수 0 으로 채우던 판).
+CATKW_CACHE_SUFFIX = "#catkw2"
+
+
 def get_category_popular_keywords(keyword: str, category_code: str, related_keywords: list = None,
                                   sub_cid: str = None, sub_name: str = "") -> dict:
     """카테고리 내 연관 키워드의 트렌드 비교 → 인기 + 급상승 분류.
@@ -706,7 +710,8 @@ def get_category_popular_keywords(keyword: str, category_code: str, related_keyw
     ⚠️ 2026-12-14(독립 확인 2차 L4) — 「못 받은 것」과 「지수 0」을 가른다.
        데이터랩이 답하지 않은 묶음(한도 소진 · 오류 · 빈 응답)의 키워드는 목록에 넣지 않는다 — 종전엔 지수 0 으로 넣어
        데이터랩을 한 번도 못 부르고도 연관 키워드가 그대로 「분류 인기 키워드」로 나갔고, 그 값이 24시간 보관됐다.
-       한 묶음도 답을 못 받았으면 빈 dict 를 돌려준다(보관하지 않는다 → 다음 호출에서 다시 받는다)."""
+       한 묶음도 답을 못 받았으면 빈 dict 를 돌려준다(보관하지 않는다 → 다음 호출에서 다시 받는다).
+       「답을 받았다」는 물은 키워드의 줄이 하나라도 온 묶음만 센다 — 다른 제목의 줄만 온 응답은 못 받은 것이다(3차 L4)."""
     if not related_keywords or len(related_keywords) < 2:
         return {}
 
@@ -734,7 +739,6 @@ def get_category_popular_keywords(keyword: str, category_code: str, related_keyw
             rows = data.get("results") if isinstance(data, dict) else None
             if not isinstance(rows, list) or not rows:
                 continue   # 이 묶음은 못 받았다 — 받지 못한 키워드를 지수 0 으로 지어내지 않는다
-            answered += 1
             cur_map, prev_map, seen = {}, {}, set()
             for r in rows:
                 if not isinstance(r, dict):
@@ -748,6 +752,10 @@ def get_category_popular_keywords(keyword: str, category_code: str, related_keyw
                 elif len(pts) == 1:
                     cur_map[name] = pts[0].get("ratio", 0)
 
+            # 「답을 받았다」는 **우리가 물은 키워드의 줄이 하나라도 왔을 때**다 — 다른 제목의 줄만 왔으면 못 받은 것(독립 확인 3차 L4).
+            if not any(kw["keyword"] in seen for kw in batch):
+                continue
+            answered += 1
             for kw in batch:
                 name = kw["keyword"]
                 if name not in seen:
@@ -889,8 +897,11 @@ def analyze_datalab(keyword: str, category1: str = "", related_keywords: list = 
     # 7. 카테고리 인기 키워드 (키에 중/소분류·연관키워드 반영)
     if related_keywords:
         try:
+            # ⚠️ 보관 이름 끝을 '#catkw' → '#catkw2' 로 바꿨다(2026-12-14 독립 확인 3차 L4).
+            #    종전 판은 데이터랩을 못 부르고도 연관 키워드를 지수 0 으로 채운 목록을 24시간 보관했다.
+            #    같은 이름으로 읽으면 배포 뒤 하루 동안 그 값이 「받은 값」으로 되살아난다 → 옛 이름은 읽지 않는다(하루 뒤 저절로 지워진다).
             ck_key = _cache_key(keyword, "|".join([category1 or "", category2 or "", category3 or ""]),
-                                related_keywords) + "#catkw"
+                                related_keywords) + CATKW_CACHE_SUFFIX
 
             def _fetch_catkw():
                 sub_cid, sub_name = _resolve_subcategory_cid(category1, category2, category3)

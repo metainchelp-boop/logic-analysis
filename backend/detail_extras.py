@@ -6,6 +6,8 @@
 ⚠️ **지어내지 않는다** — 못 읽으면 ``None`` · ``""`` 이다. 0 으로 채우지 않는다(0 은 「재 보니 0」이다).
    숫자는 **전체를 읽을 수 있을 때만** 쓴다 — 「1.2만」을 1 로, 「1,2,3」을 123 으로 읽지 않는다(어림값 · 모르는 표기는 미확인).
    숫자와 단위 사이에 태그 · 주석 · 공백 기호(&nbsp;)가 끼어 있어도 같다 — ``<b>1</b>만`` · ``1&nbsp;만`` 은 1 이 아니다(독립 확인 2차 L5).
+   다만 숫자가 든 칸이 끝나고 **다음 항목의 낱말**이 단위 글자로 시작하는 것은 단위가 아니다 —
+   ``<dt>관심고객수</dt><dd>123</dd><dt>만족도</dt>`` 는 123 이다(독립 확인 3차 L5 · 정확한 값을 놓치지 않는다).
 
 근거(2026-12-14 운영 보관분 300건 실측 · 진단 가지 proposal_probe · 읽기 전용)
   · 관심고객수 — 299건에 ``>관심고객수 12,345</span>`` 모양의 글자로 들어 있다(같은 span 안 · 숫자 앞 공백).
@@ -32,6 +34,13 @@ _ENTITY_RX = re.compile(r"&(?:#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]
 _VOID_TAGS = frozenset(("img", "input", "meta", "link", "wbr", "source", "area", "base", "col", "embed", "param", "track"))
 #: 줄을 가르는 태그 — 그 뒤는 다른 줄이다.
 _BREAK_TAGS = frozenset(("br", "hr"))
+#: 칸·항목을 가르는 태그 — 이 태그가 열리거나 닫히면 숫자가 든 칸이 끝난 것이다(표 칸 · 목록 항목 · 문단).
+#: 그 뒤의 글자는 보통 **다음 항목**이다(``<dd>123</dd><dt>만족도`` 의 「만」은 단위가 아니다 — 독립 확인 3차 L5).
+_CELL_TAGS = frozenset(("dt", "dd", "dl", "th", "td", "tr", "table", "thead", "tbody", "tfoot", "li", "ul", "ol", "p", "div",
+                        "section", "article", "aside", "header", "footer", "nav", "main", "figure", "figcaption",
+                        "h1", "h2", "h3", "h4", "h5", "h6"))
+#: 단위 글자 뒤에 와도 여전히 단위인 글자 — 「1만명」「3천여」「1만개」. 그 밖의 한글·영문이 이어지면 낱말이다(「만족도」「천연」「KC」).
+_UNIT_FOLLOW = frozenset("명여개건")
 #: 눈에 안 보이는 글자(폭 없는 공백 · 줄바꿈 금지 표시 · BOM).
 _ZERO_WIDTH = frozenset("\u200b\u200c\u200d\u2060\ufeff")
 #: 숫자 뒤를 살피는 한도 — 글자 수 · 태그 수.
@@ -54,12 +63,14 @@ def _levels(run):
 
 
 def _next_visible(src, pos, depth, floor):
-    """숫자 바로 뒤, **같은 상자 안에서** 처음 보이는 글자와 그다음 글자를 돌려준다(없으면 "").
+    """숫자 바로 뒤, **같은 상자 안에서** 처음 보이는 글자와 그다음 글자, 그리고 그 사이에 칸이 바뀌었는지를 돌려준다.
 
-    공백 · 공백 기호 · 안 보이는 글자 · 주석 · 꾸밈 태그는 건너뛴다. 라벨과 숫자를 품은 상자를 벗어나거나
-    줄을 가르는 태그를 만나면 멈춘다(그 뒤는 다른 항목이다)."""
+    돌려주는 것: (글자 두 개까지 · 없으면 "", 칸이 바뀌었는가).
+    공백 · 공백 기호 · 안 보이는 글자 · 주석 · 태그는 건너뛴다. 라벨과 숫자를 품은 상자를 벗어나거나
+    줄을 가르는 태그를 만나면 멈춘다(그 뒤는 다른 항목이다). 칸·항목 태그(_CELL_TAGS)를 지났으면 「칸이 바뀌었다」고 알린다."""
     end = min(len(src), pos + _TAIL_CHARS)
     tags = 0
+    crossed = False
     while pos < end:
         ch = src[pos]
         if ch.isspace() or ch in _ZERO_WIDTH:
@@ -69,23 +80,25 @@ def _next_visible(src, pos, depth, floor):
             if src.startswith("<!--", pos):
                 j = src.find("-->", pos + 4)
                 if j < 0:
-                    return ""
+                    return "", crossed
                 pos = j + 3
                 continue
             m = _TAG_RX.match(src, pos)
             if m:
                 name = m.group(2).lower()
                 if name in _BREAK_TAGS:
-                    return ""
+                    return "", crossed
+                if name in _CELL_TAGS:
+                    crossed = True
                 if m.group(1):
                     depth -= 1
                     if depth < floor:
-                        return ""
+                        return "", crossed
                 elif not m.group(3) and name not in _VOID_TAGS:
                     depth += 1
                 tags += 1
                 if tags > _TAIL_TAGS:
-                    return ""
+                    return "", crossed
                 pos = m.end()
                 continue
         if ch == "&":
@@ -95,9 +108,20 @@ def _next_visible(src, pos, depth, floor):
                 if not dec.strip() or all(c in _ZERO_WIDTH for c in dec):
                     pos = m.end()
                     continue
-                return dec[:1] + _html.unescape(src[m.end():m.end() + 12])[:1]
-        return _html.unescape(src[pos:pos + 12])[:2]
-    return ""
+                return dec[:1] + _html.unescape(src[m.end():m.end() + 12])[:1], crossed
+        return _html.unescape(src[pos:pos + 12])[:2], crossed
+    return "", crossed
+
+
+def _is_word_start(two):
+    """단위 글자로 시작하지만 단위가 아니라 **낱말의 첫 글자**인가 — 「만족도」「천연」「KC인증」.
+
+    단위 글자 바로 뒤에 한글·영문이 이어지면 낱말이다. 「명」「여」「개」「건」(1만명 · 3천여)은 단위에 붙는 말이라 뺀다.
+    뒤가 비었거나 태그·공백·기호면 단위만 따로 선 것이다(``<div>1</div><div>만</div>``) — 낱말이 아니다."""
+    nxt = two[1:2]
+    if not nxt or nxt in _UNIT_FOLLOW:
+        return False
+    return ("가" <= nxt <= "힣") or nxt.isascii() and nxt.isalpha()
 
 
 _OG_RX = (
@@ -117,9 +141,12 @@ def store_fans(html):
         src = html or ""
         token = m.group(2).rstrip(".,")       # 문장 끝 마침표 · 쉼표는 숫자가 아니다
         depth, floor = _levels(m.group(1))
-        nxt = _next_visible(src, m.end(2), depth, floor)
-        if nxt[:1] in _FANS_APPROX_TAIL and nxt:
-            return None                       # 「1.2만」「3천」「999+」「<b>1</b>만」「1&nbsp;만」 — 어림값은 미확인
+        nxt, crossed = _next_visible(src, m.end(2), depth, floor)
+        if nxt[:1] in _FANS_APPROX_TAIL and nxt and not (crossed and _is_word_start(nxt)):
+            # 「1.2만」「3천」「999+」「<b>1</b>만」「1&nbsp;만」 — 어림값은 미확인.
+            # 칸이 바뀐 뒤의 글자는 낱말의 첫 글자일 수 있다(``<dd>123</dd><dt>만족도``) — 낱말이면 단위가 아니다.
+            # 칸이 바뀌었어도 단위만 따로 서 있으면(``<div>1</div><div>만</div>``) 어림값으로 본다(모르면 미확인 쪽).
+            return None
         if nxt[:1].isdigit() or (nxt[:1] in ".," and nxt[1:2].isdigit()):
             return None                       # 「<b>12</b>,345」「12 345」 — 숫자가 더 이어진다(전체를 읽지 못했다)
         if not _FANS_NUM_RX.match(token):
