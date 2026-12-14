@@ -45,36 +45,59 @@ FIELDS = {
 }
 
 _BANNED = ("보장", "반드시", "확실히", "100%", "무조건", "1위 달성", "약속드")
-#: 순위를 못 쟀을 때(rank.status 미확인) 문장에 나오면 안 되는 단정 — 안 잰 것을 「없다」고도 「있다」고도 쓰지 않는다(2026-12-14).
-_RANK_CLAIMS = ("미노출", "노출결손", "노출되지않", "노출이안", "노출이없", "노출이확인되지않", "노출이부족", "노출부족",
-                "순위권밖", "순위밖", "검색에서보이지않", "검색에보이지않", "검색결과에없")
-#: 위 목록이 놓치는 말 — 「검색 결과에 나오지 않습니다」(없다는 단정) · 「노출은 확보했습니다」(있다는 단정).
-#  ⚠️ 계획을 말하는 문장(「노출을 확보하겠습니다」 · 「상위 노출을 목표로」 · 「우선순위를 정합니다」)은 걸리지 않게 **상태를 말하는 꼴**만 적는다.
-#  글은 keyword_fit.nospace 로 공백을 뗀 뒤에 본다.
-_RANK_CLAIM_RX = re.compile(
-    r"노출(?:이|은|도|조차)?(?:거의|전혀)?(?:없|안되|안됩|되지않|부족|미흡|저조|약합|약해|낮)"
-    r"|(?:검색결과|검색(?!량|어|지수|수|추이|트렌드|광고)|쇼핑탭|1페이지|첫페이지|상위권?)(?:에서는|에서도|에서|에는|에도|에)?"
-    r"[^.。!?]{0,8}(?:나오지않|나타나지않|보이지않|뜨지않|잡히지않|찾을수없|찾기어렵|찾아볼수없|없습니다|없어|없는)"
-    r"|(?<!우선)순위(?:가|는|도)?[^.。!?]{0,6}(?:낮|밀려|떨어|하락|저조|뒤처|밖)"
-    r"|노출(?:은|이|을|도)?(?:이미)?(?:확보했|확보하였|확보한상태|확보하고있|확보된|확보돼|확보되어|확보되었|확보됐|충분|양호|안정적|잘되고있|되고있|되어있|돼있)"
-    r"|(?:상위권|순위권|1페이지|첫페이지)(?:안에|내에|에)?(?:이미)?(?:있습니다|있어|올라있|올라와있|진입했|진입해있|자리잡|노출되고있|노출중)"
-)
-#: 「모른다」고 정직하게 쓴 말 — 단정 검사 **전에** 걷어 낸다(이 말 때문에 정직한 문장을 버리지 않으려고).
-#  ⚠️ 「노출이 확인되지 않았다」는 넣지 않는다 — 그것은 재 보고 없었다는 말이다(_RANK_CLAIMS).
+#: 순위를 못 쟀을 때(rank.status 미확인)의 AI 문장 — **지금 노출·순위가 어떤지**를 말하는 문장은 쓰지 않는다(2026-12-14).
+#  ⚠️ 처음에는 「없다/있다는 단정」만 골라 버리고 정직한 문장은 살리려 했는데, 독립 확인 두 번 모두 양쪽으로 틀렸다
+#     (「검색 결과에 나옵니다」는 통과 · 「…미노출을 뜻하지 않습니다」는 탈락). 말뜻을 정규식으로 가리지 않는다.
+#  그래서 두 겹으로 막는다.
+#   ① 규칙 문장이 **순위 미확인을 직접 다루는 칸**(rank_locked)은 AI 문장을 쓰지 않는다 — 검증된 규칙 문장 그대로.
+#   ② 나머지 칸은 노출·순위·검색 결과 위치를 **상태로 말하는 꼴**이 있으면 버린다(정직하게 쓴 말이어도 — 규칙 문장이 대신한다).
+#      계획을 말하는 꼴(「노출을 늘립니다」 · 「1페이지를 선점합니다」 · 「노출·전환·재구매 3축」 · 「우선순위」 · 「1순위」)만 남는다.
+#  글은 keyword_fit.nospace 로 공백을 뗀 뒤, 문장 단위로 본다.
+_SENT_SPLIT_RX = re.compile(r"[.。!?]+")
+#: ②-1 어느 문장에 있든 버리는 말 — 미노출 · 「12위」 같은 순위 숫자
+_RANK_WORD_RX = re.compile(r"미노출|순위권|\d+위(?!권?진입을목표)")
+#: ②-2 노출·순위·유입을 **주어**로 세운 꼴(상태를 말한다) — 「노출은」「노출이」「순위가」「유입부터」. 「우선순위」·「1순위」는 뺀다.
+_RANK_SUBJECT_RX = re.compile(r"노출(?:이|은|도|조차|마저|만이|되|된|됩|됨|돼|중|상태|현황|여부|수준|부족|결손|저조|미흡|양호|충분|안정)"
+                              r"|(?<![우\d일이삼사오첫])순위(?:가|는|도|조차|밖|안|내)"
+                              r"|유입(?:부터|단계가|단계는|(?:이|은|도|조차)(?![가-힣]{0,4}면))")
+#: ②-3 **어디에** 있다/없다 — 「검색 결과에」「1페이지에」「상위에」 뒤에 무슨 말이 오든 버린다(나옵니다 · 표시되지 않습니다 · 올라와 있습니다).
+_RANK_PLACE_RX = re.compile(r"(?:검색결과|쇼핑탭|쇼핑검색|1페이지|첫페이지|첫화면|상위권|상위|상단)(?:에서|에는|에도|에|안에|내에)"
+                            r"|검색(?:에서|에는|에도|에)[^.。!?]{0,15}(?:보이|보입|보여|나오|나옵|나와|나타나|나타납|뜨지|뜹니|잡히|잡힙|찾|노출|표시|발견|올라|확인되)"
+                            r"|검색(?:하면|해도|했을때|시)[^.。!?]{0,15}(?:보이|보입|보여|나오|나옵|나와|나타나|나타납|뜨지|뜹니|잡히|잡힙|찾|없)")
+#: ②-4 노출·순위를 말하는 문장이 **이미 그렇게 됐다**로 끝나는 꼴 — 「노출을 확보했습니다」「노출 확보 상태입니다」
+_RANK_TOPIC_RX = re.compile(r"노출|(?<![우\d일이삼사오첫])순위|(?:1페이지|첫페이지|검색결과|쇼핑탭)(?!경쟁|평균|상품|분석)|상위권")
+_RANK_DONE_RX = re.compile(r"(?:했|하였|었|았|였|됐|되었|졌)(?:습니다|다|고|으며|지만|는데|으니|으므로)|상태입니다|상태다|중입니다|하고있|되고있|돼있|되어있|해있|와있|라있")
+#: ②-5 돌려 말한 「안 보인다/잘 보인다」 — 리뷰 인용 칸(voc.*)은 구매자 원문이라 보지 않는다
+_RANK_SEEN_RX = re.compile(r"눈에(?:잘)?(?:띄|띕|띈)|묻혀|묻히|가려져|보이지않|찾기어렵|찾을수없|찾지못|찾아볼수없")
+#: ① 규칙 문장이 순위 미확인을 다루는 꼴 — 「순위는 이번 분석에서 확인하지 못했습니다」「순위를 확인한 뒤」「순위는 상담 때 함께 확인해」
+_RANK_UNKNOWN_RULE_RX = re.compile(r"순위[^.。!?]{0,24}(?:확인하지못|확인한뒤|함께확인)")
+#: 「모른다」고 쓴 말 — 상품명 단정 검사 전에 걷어 낸다
 _UNKNOWN_RX = re.compile(r"확인하지못|확인못|확인할수없|확인할자료[가는도]?없|재지못|측정하지못|읽지못|알수없|파악하지못|미확인")
-#: 단정을 **부정**한 말(「미노출을 뜻하지 않습니다」 · 「미노출이라고 단정할 수 없습니다」) — 이것도 걷어 낸다.
-_RANK_DENIAL_RX = re.compile(
-    r"미노출(?:을|이라는것을|이라는뜻[은이]?|이라고|로)?[^.。!?]{0,6}(?:뜻하지않|의미하지않|아닙니다|아니라|단정하지않|단정할수없|단정짓지않|볼수없|말할수없)")
 #: 상품명을 모를 때 나오면 안 되는 단정 — 모르는 상품명에 「○○가 없다」고 쓰지 않는다.
 _NAME_CLAIM_RX = re.compile(r"상품명[^.。!?]{0,40}(없습니다|없어|없는|빠져|누락|포함되어있지|들어있지않)")
 
 
-def rank_claimed(text_ns):
-    """순위를 못 쟀는데 노출이 「없다」·「있다」고 단정했는가 — ``text_ns`` 는 공백을 뗀 글."""
-    if "노출이확인되지않" in text_ns:
+def rank_state_said(text_ns, quote=False):
+    """순위를 못 쟀는데 지금 노출·순위가 어떤지를 말했는가 — ``text_ns`` 는 공백을 뗀 글. ``quote`` 는 리뷰 인용 칸."""
+    if _RANK_WORD_RX.search(text_ns) or _RANK_SUBJECT_RX.search(text_ns) or _RANK_PLACE_RX.search(text_ns):
         return True
-    t = _UNKNOWN_RX.sub("", _RANK_DENIAL_RX.sub("", text_ns))
-    return any(w in t for w in _RANK_CLAIMS) or bool(_RANK_CLAIM_RX.search(t))
+    if not quote and _RANK_SEEN_RX.search(text_ns):
+        return True
+    for sent in _SENT_SPLIT_RX.split(text_ns):
+        m = _RANK_TOPIC_RX.search(sent)
+        if m and _RANK_DONE_RX.search(sent[m.start():]):
+            return True
+    return False
+
+
+#: 예전 이름 — 밖에서 부르는 곳이 있어 남긴다.
+rank_claimed = rank_state_said
+
+
+def rank_locked(base):
+    """규칙 문장이 순위 미확인을 직접 다루는 칸 — 이 칸은 AI 문장을 쓰지 않는다."""
+    return {k for k, v in (base or {}).items()
+            if isinstance(v, str) and _RANK_UNKNOWN_RULE_RX.search(keyword_fit.nospace(v))}
 
 
 def name_claimed(text_ns):
@@ -475,8 +498,10 @@ def _norm_num(x):
         return s
 
 
-def validate(ai, f):
-    """AI 결과에서 쓸 수 있는 칸만 고른다. (통과한 칸 dict, 버린 칸과 이유 list)."""
+def validate(ai, f, base=None):
+    """AI 결과에서 쓸 수 있는 칸만 고른다. (통과한 칸 dict, 버린 칸과 이유 list).
+
+    ``base`` 는 규칙 문장(없으면 여기서 만든다) — 순위 미확인을 다루는 칸을 가리는 데 쓴다."""
     ok, bad = {}, []
     if not isinstance(ai, dict):
         return ok, [("*", "형식")]
@@ -488,6 +513,7 @@ def validate(ai, f):
     v3 = (f.get("version") or 0) >= 3
     rank_unknown = v3 and _get(f, "rank.status") == "미확인"
     name_unknown = v3 and not _get(f, "product.name")
+    locked = rank_locked(base if base is not None else template(f)) if rank_unknown else set()
     for key, val in ai.items():
         if key not in FIELDS:
             bad.append((key, "모르는 칸"))
@@ -517,8 +543,11 @@ def validate(ai, f):
         if hit:
             bad.append((key, "탈락 키워드 " + hit))
             continue
-        if rank_unknown and rank_claimed(vn):
-            bad.append((key, "순위 단정"))
+        if key in locked:
+            bad.append((key, "순위 미확인 칸"))
+            continue
+        if rank_unknown and rank_state_said(vn, quote=key.startswith("voc.")):
+            bad.append((key, "순위 언급"))
             continue
         if name_unknown and name_claimed(vn):
             bad.append((key, "상품명 단정"))
@@ -551,9 +580,9 @@ def prompt(f, base):
         "8) 공략 키워드로 언급하는 말은 facts.keywords.targets 에 있는 것만 쓴다. 그 밖의 키워드를 상품명에 넣으라고 쓰지 마라. "
         "카테고리 인기어(datalab.categoryPopular)는 시장 지표일 뿐 상품명 처방이 아니다.\n"
         "9) facts 에 없는 숫자는 쓰지 마라.\n"
-        "10) facts.rank.status 가 '미확인'이면 이번 분석에서 쇼핑 검색 순위를 **재지 못한** 것이다. '미노출'·'노출되지 않는다'·"
-        "'노출 결손'·'노출이 부족하다'·'검색 결과에 나오지 않는다'처럼 노출이 없다고 단정하지 마라. "
-        "'노출을 확보했다'·'상위에 노출되고 있다'처럼 노출이 있다고도 쓰지 마라. 순위를 말해야 하면 '확인하지 못했다'고만 쓴다.\n"
+        "10) facts.rank.status 가 '미확인'이면 이번 분석에서 쇼핑 검색 순위를 **재지 못한** 것이다. 지금 노출·순위·유입이 어떤지 말하지 마라 — "
+        "'미노출'·'노출이 부족하다'·'검색 결과에 나오지 않는다'(없다)도, '노출을 확보했다'·'검색 결과에 나온다'·'1페이지에 있다'(있다)도 쓰지 않는다. "
+        "[초안]에서 순위를 확인하지 못했다고 적은 칸은 초안 문장을 그대로 둔다. 그 밖의 칸에서는 노출을 '늘린다'·'선점한다'처럼 앞으로 할 일로만 쓴다.\n"
         "11) facts.product.name 이 없으면 상품명을 모르는 것이다. '상품명에 ○○가 없다'·'빠져 있다'고 쓰지 마라.\n"
         "12) facts.datalab.monthsSource 가 'search'면 월별 지수는 네이버 통합검색 검색량 추이다('검색량'이라고 쓴다). "
         "'shopping'이면 쇼핑 클릭 추이다('쇼핑 클릭'이라고 쓴다).\n"
@@ -599,7 +628,7 @@ def generate(f, api_key=None, client=None, model=MODEL, timeout=90):
         if ai is None:
             result["aiProblems"].append("AI 응답을 JSON 으로 읽지 못함")
             return result
-        good, bad = validate(ai, f)
+        good, bad = validate(ai, f, base)
         result["copy"].update(good)
         result["source"]["ai"] = sorted(good)
         result["source"]["template"] = sorted(k for k in base if k not in good)

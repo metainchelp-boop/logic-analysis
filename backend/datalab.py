@@ -701,7 +701,12 @@ def get_category_popular_keywords(keyword: str, category_code: str, related_keyw
     sub_cid(상품 중/소분류 코드)가 있으면 그 기준으로 먼저 산정 — 무관 키워드(예: '쌀 10kg')는
     그 카테고리 검색 비중이 0이라 자연 탈락한다(건의 2026-07, 실측 검증). 결과가 빈약하면
     (인기 3개 미만 또는 급상승 0건) 대분류 기준으로 폴백해 기존 동작을 보장한다
-    (2026-07-20 '급상승 빈칸' 사고 재발 방지 — 어떤 경우에도 기존보다 나빠지지 않음)."""
+    (2026-07-20 '급상승 빈칸' 사고 재발 방지 — 어떤 경우에도 기존보다 나빠지지 않음).
+
+    ⚠️ 2026-12-14(독립 확인 2차 L4) — 「못 받은 것」과 「지수 0」을 가른다.
+       데이터랩이 답하지 않은 묶음(한도 소진 · 오류 · 빈 응답)의 키워드는 목록에 넣지 않는다 — 종전엔 지수 0 으로 넣어
+       데이터랩을 한 번도 못 부르고도 연관 키워드가 그대로 「분류 인기 키워드」로 나갔고, 그 값이 24시간 보관됐다.
+       한 묶음도 답을 못 받았으면 빈 dict 를 돌려준다(보관하지 않는다 → 다음 호출에서 다시 받는다)."""
     if not related_keywords or len(related_keywords) < 2:
         return {}
 
@@ -713,6 +718,7 @@ def get_category_popular_keywords(keyword: str, category_code: str, related_keyw
 
     def _compute(code):
         popular, rising = [], []
+        answered = 0   # 데이터랩이 답한 묶음 수 — 0 이면 「못 받았다」(지수 0 과 다르다)
         # 2번에 나눠서 호출 (5개씩) — 최근 2개월 한 번에 조회하여 전월 대비 성장률 계산
         for batch_start in range(0, len(kw_list), 5):
             batch = kw_list[batch_start:batch_start + 5]
@@ -725,20 +731,28 @@ def get_category_popular_keywords(keyword: str, category_code: str, related_keyw
             }
             data = _datalab_post("category/keywords", body)
 
-            cur_map, prev_map = {}, {}
-            if data and "results" in data:
-                for r in data["results"]:
-                    name = r.get("title", "")
-                    pts = r.get("data", [])
-                    if len(pts) >= 2:
-                        cur_map[name] = pts[-1].get("ratio", 0)
-                        prev_map[name] = pts[-2].get("ratio", 0)
-                    elif len(pts) == 1:
-                        cur_map[name] = pts[0].get("ratio", 0)
+            rows = data.get("results") if isinstance(data, dict) else None
+            if not isinstance(rows, list) or not rows:
+                continue   # 이 묶음은 못 받았다 — 받지 못한 키워드를 지수 0 으로 지어내지 않는다
+            answered += 1
+            cur_map, prev_map, seen = {}, {}, set()
+            for r in rows:
+                if not isinstance(r, dict):
+                    continue
+                name = r.get("title", "")
+                seen.add(name)
+                pts = r.get("data") or []
+                if len(pts) >= 2:
+                    cur_map[name] = pts[-1].get("ratio", 0)
+                    prev_map[name] = pts[-2].get("ratio", 0)
+                elif len(pts) == 1:
+                    cur_map[name] = pts[0].get("ratio", 0)
 
             for kw in batch:
                 name = kw["keyword"]
-                cur_val = cur_map.get(name, 0)
+                if name not in seen:
+                    continue   # 응답에 이 키워드 줄이 없다 — 못 받은 것
+                cur_val = cur_map.get(name, 0)   # 줄은 왔는데 값이 비었으면 그 분류에서 지수 0(데이터랩이 답한 0)
                 prev_val = prev_map.get(name, 0)
                 growth = round((cur_val - prev_val) / prev_val * 100, 1) if prev_val > 0 else 0
                 entry = {
@@ -753,11 +767,11 @@ def get_category_popular_keywords(keyword: str, category_code: str, related_keyw
 
         popular.sort(key=lambda x: -x["currentIndex"])   # 인기: 현재 지수
         rising.sort(key=lambda x: -x["growth"])          # 급상승: 성장률
-        return popular, rising
+        return popular, rising, answered
 
     # 1차: 상품 소분류 기준 — 카테고리 밖 키워드(지수 0)는 인기 목록에서 자연 제외
     if sub_cid:
-        popular, rising = _compute(sub_cid)
+        popular, rising, _answered = _compute(sub_cid)
         popular = [e for e in popular if e["currentIndex"] > 0]
         if len(popular) >= 3 and len(rising) >= 1:
             return {
@@ -769,8 +783,11 @@ def get_category_popular_keywords(keyword: str, category_code: str, related_keyw
             }
         logger.info(f"카테고리 키워드: '{sub_name}' 기준 빈약(인기 {len(popular)}·급상승 {len(rising)}) → 대분류 폴백")
 
-    # 2차(기본): 대분류 기준 — 기존 동작 그대로
-    popular, rising = _compute(category_code)
+    # 2차(기본): 대분류 기준 — 데이터랩이 답한 묶음이 있으면 기존 동작 그대로
+    popular, rising, answered = _compute(category_code)
+    if not answered:
+        logger.info("카테고리 키워드: 데이터랩 응답을 받지 못함 — 목록을 만들지 않는다(보관하지 않음)")
+        return {}
     return {
         "popular": popular[:10],
         "rising": rising[:5],

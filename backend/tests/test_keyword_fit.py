@@ -402,6 +402,22 @@ ok(kf.other_item_with_main("고사리나물", {"name": "건나물 모둠 200g", 
 ok(kf.other_item_with_main("곰탕면", {"name": "한우 곰탕 500g"}, "곰탕") == "other_form", "뒤에 붙은 '면'은 면 요리다 — 곰탕면")
 ok(kf.other_item_with_main("쌀국수", {"name": "신동진 쌀 10kg"}, "쌀") == "other_form", "쌀 파는 집의 쌀국수는 다른 형태")
 ok(kf.other_item_with_main("곰탕라면사리", {"name": "한우 곰탕 500g"}, "곰탕") == "other_form", "'○면사리'는 면이다")
+# 독립 확인 2차 L3 — 앞에 붙은 면 이름은 쓰임새다(주방용품 · 그릇 · 육수). 종전에 통과하던 말을 빼지 않는다.
+POT = {"name": "통3중 스테인리스 냄비 20cm", "category": "생활/건강 > 주방용품 > 냄비/솥 > 냄비", "tags": ["양수냄비", "인덕션냄비"]}
+BOWL = {"name": "도자기 그릇 세트 4인", "category": "생활/건강 > 주방용품 > 식기 > 그릇", "tags": ["면기", "도자기그릇"]}
+g_pot = kf.Gate(POT, "냄비", today=D14)
+g_bowl = kf.Gate(BOWL, "그릇", today=D14)
+ok(g_pot.reason("라면냄비") is None and g_pot.reason("우동냄비") is None and kf.other_item_with_main("컵라면냄비", POT, "냄비") is None,
+   "L3: 냄비 파는 집의 '라면냄비'·'우동냄비'는 통과(앞에 붙은 면 이름은 쓰임새)")
+ok(g_bowl.reason("국수그릇") is None and g_bowl.reason("라면그릇") is None and kf.other_item_with_main("칼국수그릇", BOWL, "그릇") is None,
+   "L3: 그릇 파는 집의 '국수그릇'·'라면그릇'은 통과")
+ok(kf.other_item_with_main("국수육수", {"name": "진한 멸치 육수 1L"}, "육수") is None, "L3: 육수 파는 집의 '국수육수'는 통과")
+ok(g_pot.reason("냄비우동") == "other_form" and g_pot.reason("냄비라면") == "other_form",
+   "L3: 뒤에 붙으면 면 요리다 — 냄비 파는 집의 '냄비우동'·'냄비라면'은 다른 형태")
+ok(kf.other_item_with_main("컵라면", {"name": "스테인리스 캠핑 컵 300ml"}, "컵") == "other_form", "L3: 컵 파는 집의 '컵라면'은 다른 형태")
+HAN = {"name": "", "store": "예시한우곰탕", "category": "식품 > 냉동/간편조리식품 > 국/탕/찌개", "categoryLeaf": "국/탕/찌개"}
+ok(gg.reason("사리곰탕") == "other_form" and gg.reason("곰탕라면") == "other_form" and gg.reason("곰탕면") == "other_form"
+   and kf.other_item_with_main("곰탕칼국수", HAN, "곰탕") == "other_form", "L3: 곰탕 쪽 판정은 그대로 — 사리곰탕 · 곰탕라면 · 곰탕칼국수 · 곰탕면")
 
 print(f"keyword_fit: {passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

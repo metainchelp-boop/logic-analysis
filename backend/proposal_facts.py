@@ -477,20 +477,34 @@ def _competitors(advertiser, shop_products):
             "minPrice": min(prices), "maxPrice": max(prices)}
 
 
-def _seo(screen, rank_known=True):
+#: SEO 진단 문장 속 「200위 내」 — 몇 위까지 봤다고 말하는가
+_SEO_DEPTH_RX = re.compile(r"(\d+)\s*위\s*(?:이내|내|안)")
+
+
+def _seo(screen, rank_known=True, rank=None):
     """SEO 진단(화면 SEO 칸이 받은 /api/seo/analyze 그대로).
 
     ⚠️ 2026-12-14 — SEO 진단은 상품명·순위를 못 받아도 0점으로 두고 돈다. 그때 나오는 두 문장은 사실이 아니다:
        · 상품명을 못 읽었는데 「상품명이 너무 짧습니다」(글자 수 0 을 짧다고 읽음)
        · 순위를 못 쟀는데 「200위 내 미노출」
        그 둘은 제안서에 싣지 않고, 점수가 그런 채로 계산됐다는 것(partial)을 알린다. 점수 자체는 보고서 숫자 그대로다.
-       진단 상세(scores.detail)가 없는 옛 자료는 종전 그대로(상품명을 읽은 것으로 본다)."""
+       진단 상세(scores.detail)가 없는 옛 자료는 종전 그대로(상품명을 읽은 것으로 본다).
+
+    ``rank`` 는 제안서가 쓰는 순위 사실값(_rank 결과). 「미노출」 문장은 **그 순위와 맞을 때만** 싣는다(독립 확인 2차 L6):
+       · 제안서 순위가 「노출 12위」인데 SEO 문장이 「200위 내 미노출」 → 싣지 않는다. SEO 진단이 순위 없이 돌았다는 뜻이라 partial 에 「순위」를 넣는다.
+       · 제안서 순위가 「미노출」이어도 찾아본 깊이가 문장의 「○위 내」보다 얕으면(또는 깊이를 모르면) 싣지 않는다 — 본 것보다 넓게 말하지 않는다.
+       ``rank`` 를 안 주면(옛 호출) rank_known 만으로 가른다."""
     seo = _d(_d(screen).get("seo"))
     scores = _d(seo.get("scores"))
     total = to_int(scores.get("total"))
     if total is None:
         return None
     name_seen = to_int(_d(scores.get("detail")).get("title_length")) != 0
+    status = _d(rank).get("status") if rank is not None else None
+    if status == "미확인":
+        rank_known = False
+    depth = to_int(_d(rank).get("searched")) if rank is not None else None
+    rank_conflict = False
     sug = []
     for s in _l(seo.get("suggestions")):
         t = _clean(s.get("text") if isinstance(s, dict) else s, 90)
@@ -498,12 +512,20 @@ def _seo(screen, rank_known=True):
             continue
         if not name_seen and "상품명이 너무 짧습니다" in t:
             continue
-        if not rank_known and "미노출" in t:
-            continue
+        if "미노출" in t:
+            if not rank_known:
+                continue
+            if status == "노출":
+                rank_conflict = True
+                continue
+            if status == "미노출":
+                m = _SEO_DEPTH_RX.search(t)
+                if m and not (depth and depth >= int(m.group(1))):
+                    continue
         sug.append(t)
     out = {"score": total, "label": "양호" if total >= 70 else "보통" if total >= 40 else "개선 필요",
            "suggestions": sug[:4]}
-    missing = ([] if name_seen else ["상품명"]) + ([] if rank_known else ["순위"])
+    missing = ([] if name_seen else ["상품명"]) + ([] if rank_known and not rank_conflict else ["순위"])
     if missing:
         out["partial"] = missing
     return out
@@ -710,7 +732,7 @@ def build(bundle, now=None):
         },
         "review": _review(hd, b.get("htmlReview")),
         "detail": _detail(hd),
-        "seo": _seo(screen, rank_known=rank_fact.get("status") != "미확인"),
+        "seo": _seo(screen, rank_known=rank_fact.get("status") != "미확인", rank=rank_fact),
         "market": {"available": market},
         "rank": rank_fact,
         "datalab": _datalab(b.get("datalab"), gate, b.get("searchTrend")),

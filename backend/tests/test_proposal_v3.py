@@ -101,7 +101,7 @@ c = pc.template(f)
 ok(set(c) == set(pc.FIELDS), "모든 칸이 찬다")
 ok(all(isinstance(v, str) and v.strip() for v in c.values()), "빈 칸 없음")
 good, bad = pc.validate(c, f)
-ok(bad == [], "규칙 문장은 스스로 검사를 통과한다: %s" % bad)
+ok({why for _, why in bad} <= {"순위 미확인 칸"}, "규칙 문장은 스스로 검사를 통과한다(순위 미확인을 다루는 칸은 잠긴 칸으로만 적힌다): %s" % bad)
 ok(not any(w in v for v in c.values() for w in ("보장", "반드시", "확실히", "100%", "무조건")), "금지어 없음")
 ok("29" in c["timing.b"] and "2026년 4월" in c["timing.b"], "시기 문장")
 ok("원두/생두 상품을" in c["diag.situation"], "조사 을")
@@ -113,7 +113,7 @@ ok(gc == c, "같은 입력이면 같은 문장")
 
 # ③ validate
 v_ok, v_bad = pc.validate({
-    "summary.now": "평점 4.8점과 리뷰 50건을 갖췄습니다.",
+    "data.improve1": "평점 4.8점과 리뷰 50건을 갖췄습니다.",
     "summary.problem": "월 매출 300만원이 기대됩니다.",
     "summary.solution": "반드시 1위를 만듭니다.",
     "diag.situation": "판매량이 1234건입니다.",
@@ -121,7 +121,7 @@ v_ok, v_bad = pc.validate({
     "summary.conclusion": "가" * 999,
 }, f)
 reasons = dict(v_bad)
-ok("summary.now" in v_ok, "사실 숫자만 쓴 칸은 통과")
+ok("data.improve1" in v_ok, "사실 숫자만 쓴 칸은 통과")
 ok(reasons.get("summary.problem") == "금액", "금액은 버림")
 ok(reasons.get("summary.solution") == "금지어", "금지어는 버림")
 ok(str(reasons.get("diag.situation", "")).startswith("낯선 숫자"), "낯선 숫자는 버림")
@@ -157,14 +157,14 @@ class FakeClient:
 
 
 fake = FakeClient("```json\n" + json.dumps({
-    "summary.now": "리뷰 50건, 평점 4.8점의 신뢰를 이미 갖추셨습니다.",
+    "data.improve1": "리뷰 50건, 평점 4.8점의 신뢰를 이미 갖추셨습니다.",
     "summary.problem": "광고비 500만원이면 됩니다.",
 }, ensure_ascii=False) + "\n```")
 r = pc.generate(f, client=fake)
 ok(fake.calls == 1, "AI 1회 호출")
-ok(r["copy"]["summary.now"].startswith("리뷰 50건, 평점"), "통과한 칸만 AI 문장")
+ok(r["copy"]["data.improve1"].startswith("리뷰 50건, 평점"), "통과한 칸만 AI 문장")
 ok(r["copy"]["summary.problem"] == c["summary.problem"], "버린 칸은 규칙 문장")
-ok(r["source"]["ai"] == ["summary.now"], "출처 기록")
+ok(r["source"]["ai"] == ["data.improve1"], "출처 기록")
 r = pc.generate(f, client=FakeClient(boom=True))
 ok(r["copy"] == c and any("AI 호출 실패" in p for p in r["aiProblems"]), "AI 가 죽어도 규칙 문장")
 r = pc.generate(f, client=FakeClient("설명만 있고 JSON 없음"))
@@ -254,23 +254,70 @@ no_rv = bundle()
 no_rv["htmlDetail"]["scores"] = {"total": 40}
 c2 = pc.template(pf.build(no_rv))
 ok("「구매」" in c2["funnel.killer"] and "유입 단계는 순위를 확인한 뒤" in c2["funnel.killer"], "순위는 모르지만 확인된 약점(상세)은 말한다")
-v_ok2, v_bad2 = pc.validate({"summary.now": "현재 쇼핑 검색에서 미노출 상태입니다.",
-                             "diag.bottleneck": "상위 노출이 확인되지 않아 노출이 부족합니다.",
-                             "summary.problem": "순위는 이번 분석에서 확인하지 못했습니다."}, f)
-ok(dict(v_bad2).get("summary.now") == "순위 단정" and dict(v_bad2).get("diag.bottleneck") == "순위 단정" and "summary.problem" in v_ok2,
-   "순위 미확인 — AI 가 노출이 없다고 쓰면 그 칸을 버린다")
-ok(pc.validate({"summary.now": "현재 쇼핑 검색에서 미노출 상태입니다."}, fm)[1] == [], "순위를 쟀으면 미노출이라고 써도 된다")
-v_ok3, v_bad3 = pc.validate({"summary.now": "순위 미확인은 미노출을 뜻하지 않습니다.",
-                             "summary.problem": "이 상품은 검색 결과에 나오지 않습니다.",
-                             "diag.situation": "노출은 확보했습니다.",
-                             "diag.bottleneck": "이미 1페이지에 올라와 있습니다.",
-                             "diag.opportunity": "상위 노출을 확보하는 것이 먼저이며, 순위는 상담 때 함께 확인해 우선순위를 정합니다."}, f)
-ok("summary.now" in v_ok3 and "diag.opportunity" in v_ok3, "순위 미확인 — 「미노출을 뜻하지 않는다」 · 계획을 말하는 문장은 살린다: %s" % v_bad3)
-ok(all(dict(v_bad3).get(k) == "순위 단정" for k in ("summary.problem", "diag.situation", "diag.bottleneck")),
-   "순위 미확인 — 「검색 결과에 나오지 않는다」(없다) · 「노출은 확보했다」「1페이지에 올라와 있다」(있다)는 버린다: %s" % v_bad3)
-ok(pc.validate({"summary.problem": "이 상품은 검색 결과에 나오지 않습니다.", "diag.situation": "노출은 확보했습니다."}, fm)[1] == [],
+# ── 순위 미확인일 때의 AI 문장(2026-12-14 독립 확인 2회 뒤) ──
+#  ① 규칙 문장이 순위 미확인을 다루는 칸은 AI 문장을 쓰지 않는다 · ② 나머지 칸은 노출·순위 상태를 말하면 버린다 · ③ 계획을 말하는 문장만 남는다
+LOCKED = pc.rank_locked(c)
+ok({"summary.now", "diag.bottleneck", "funnel.killer", "summary.conclusion"} <= LOCKED and "summary.solution" not in LOCKED and "timing.killer" not in LOCKED,
+   "순위 미확인을 다루는 규칙 문장 칸을 가린다: %s" % sorted(LOCKED))
+v_ok2, v_bad2 = pc.validate({"summary.now": "리뷰 50건의 신뢰를 갖춘 상점입니다.",
+                             "diag.bottleneck": "상세페이지는 잘 갖춰져 있습니다.",
+                             "summary.problem": "순위는 이번 분석에서 확인하지 못했습니다.",
+                             "summary.solution": "12개 품목을 노출·전환·재구매 3축으로 통합 운영해 매출을 끌어올립니다."}, f)
+ok(dict(v_bad2).get("summary.now") == "순위 미확인 칸" and dict(v_bad2).get("diag.bottleneck") == "순위 미확인 칸",
+   "순위 미확인 — 그 사실을 다루는 칸은 AI 가 무엇을 쓰든 규칙 문장을 쓴다: %s" % v_bad2)
+ok(dict(v_bad2).get("summary.problem") == "순위 언급" and "summary.solution" in v_ok2,
+   "순위 미확인 — 다른 칸은 순위를 말하면(정직한 말이어도) 버리고, 계획을 말하는 문장은 살린다: %s" % v_bad2)
+ok(pc.validate({"summary.now": "현재 쇼핑 검색에서 미노출 상태입니다.", "diag.bottleneck": "상세페이지는 잘 갖춰져 있습니다."}, fm)[1] == [],
+   "순위를 쟀으면 잠그지 않고 미노출이라고 써도 된다")
+# 독립 확인이 낸 문장들 — 없다 · 있다 · 정직한 말 모두 버린다(규칙 문장이 대신한다)
+SAID = ["이 상품은 검색 결과에 나옵니다.", "이 상품은 현재 검색 결과에 표시되지 않습니다.", "노출이 확인되지 않았으므로 미노출을 뜻하지 않습니다.",
+        "순위 미확인은 미노출을 뜻하지 않습니다.", "이 상품은 검색 결과에 나오지 않습니다.", "노출은 확보했습니다.", "이미 1페이지에 올라와 있습니다.",
+        "현재 쇼핑 검색에서 미노출 상태입니다.", "상위 노출이 확인되지 않아 노출이 부족합니다.", "노출을 확보했습니다.", "상위 노출 확보에 성공했습니다.",
+        "노출 확보 상태입니다.", "검색하면 바로 보입니다.", "구매자 눈에 잘 띕니다.", "상품이 묻혀 있습니다.", "유입부터 막혀 있습니다.", "유입이 거의 없습니다.",
+        "검색에서 잘 보이지 않습니다.", "쇼핑탭에서 상위에 자리 잡고 있습니다.", "순위가 낮습니다.", "노출을 늘리는 데 성공했습니다.", "이미 상위권에 진입했습니다.",
+        "상위 노출을 확보하고 있습니다.", "검색 결과 첫 화면에 보입니다.", "노출 양호.", "순위권 밖입니다.", "노출을 확보한 상태입니다.",
+        "상위 노출을 확보하는 것이 먼저이며, 순위는 상담 때 함께 확인해 우선순위를 정합니다."]
+leaked = [t for t in SAID if "summary.problem" in pc.validate({"summary.problem": t}, f)[0]]
+ok(leaked == [], "순위 미확인 — 노출·순위 상태를 말하는 문장은 통과하지 않는다: %s" % leaked)
+PLAN = ["상위 노출을 확보하는 것이 먼저입니다.", "상품명 정비와 쇼핑검색광고를 함께 진행하면 빠르게 노출을 늘릴 수 있습니다.",
+        "수요가 오르는 때에는 그 자산으로 최저 비용에 1페이지를 선점합니다.", "쌓이는 데이터로 구간별 우선순위를 다시 정합니다.",
+        "검색량이 큰 키워드부터 공략합니다.", "이 키워드로 먼저 노출·리뷰를 쌓은 뒤 다음 장의 연관 키워드로 넓혀 갑니다.",
+        "검색 수요는 있으면서 경쟁이 덜한 키워드부터 1페이지를 점령하는 방식입니다.", "리뷰 50건의 신뢰를 갖췄습니다."]
+dropped = [t for t in PLAN if "summary.problem" not in pc.validate({"summary.problem": t}, f)[0]]
+ok(dropped == [], "순위 미확인 — 앞으로 할 일을 말하는 문장 · 순위와 무관한 문장은 살린다: %s" % dropped)
+ok(all("summary.problem" in pc.validate({"summary.problem": t}, fm)[0] for t in SAID if "12" not in t),
    "순위를 쟀으면 그 문장들은 종전처럼 통과한다")
-ok(pc.validate(c, f)[1] == [], "순위 미확인 규칙 문장은 스스로의 검사를 통과한다: %s" % pc.validate(c, f)[1])
+ok("voc.hook1.use" in pc.validate({"voc.hook1.use": "원하는 맛을 찾지 못했다는 후기를 광고 문구에 씁니다."}, f)[0]
+   and dict(pc.validate({"summary.problem": "고객이 상품을 찾지 못하고 있습니다."}, f)[1]).get("summary.problem") == "순위 언급",
+   "「찾지 못」 — 리뷰 인용 칸은 살리고 다른 칸은 버린다")
+# 규칙 문장을 그대로 돌려줘도 결과는 규칙 문장이다 — 잠긴 칸 · 상태를 말하는 칸만 '버림'으로 적히고 그 밖의 이유는 없다
+self_bad = pc.validate(c, f)[1]
+ok({k for k, _ in self_bad} == LOCKED and {why for _, why in self_bad} == {"순위 미확인 칸"},
+   "순위 미확인 규칙 문장 — 잠긴 칸 말고는 스스로의 검사에 걸리지 않는다: %s" % self_bad)
+
+
+class _FakeMsg:
+    def __init__(self, text):
+        self.content = [type("B", (), {"text": text})()]
+
+
+class _FakeClient:
+    def __init__(self, text):
+        self.messages = self
+        self._t = text
+
+    def create(self, **kw):
+        return _FakeMsg(self._t)
+
+
+import json as _json
+_ai = {"summary.now": "이 상품은 검색 결과에 나옵니다.", "diag.bottleneck": "노출은 이미 확보했습니다.",
+       "summary.problem": "이 상품은 현재 검색 결과에 표시되지 않습니다.", "summary.solution": "노출·전환·재구매를 함께 끌어올립니다."}
+_gen = pc.generate(f, client=_FakeClient(_json.dumps(_ai, ensure_ascii=False)))
+ok(_gen["copy"]["summary.now"] == c["summary.now"] and _gen["copy"]["diag.bottleneck"] == c["diag.bottleneck"]
+   and _gen["copy"]["summary.problem"] == c["summary.problem"] and _gen["copy"]["summary.solution"] == _ai["summary.solution"]
+   and _gen["source"]["ai"] == ["summary.solution"],
+   "generate — 순위 미확인이면 순위를 말한 AI 문장 자리에 규칙 문장이 들어간다: %s" % _gen["source"]["ai"])
 ok("facts.rank.status" in pc.prompt(f, c) and "facts.product.name" in pc.prompt(f, c), "프롬프트에 순위·상품명 미확인 규칙")
 
 # 상품명을 모르면 「상품명에 ○○가 없다」고 하지 않는다 · 상세 HTML 의 상품명을 쓴다
@@ -346,6 +393,28 @@ ok(de.store_fans("관심고객수 1,2,3") is None and de.store_fans("관심고�
    "관심고객수 — 모르는 숫자 표기는 미확인")
 ok(de.store_fans("관심고객수 0</span>") == 0 and de.store_fans("관심고객수 12345명") == 12345 and de.store_fans("관심고객수 1,234,567.") == 1234567,
    "관심고객수 — 0 · 쉼표 없는 수 · 「명」 · 문장 끝 마침표는 읽는다")
+# 독립 확인 2차 L5 — 숫자와 단위 사이에 태그 · 공백 기호 · 주석이 끼어도 어림값은 읽지 않는다
+ok(de.store_fans("관심고객수 <b>1</b>만") is None and de.store_fans("관심고객수 1&nbsp;만") is None,
+   "L5: 「<b>1</b>만」「1&nbsp;만」은 1 이 아니다")
+ok(de.store_fans("관심고객수 1<!-- -->만") is None and de.store_fans("관심고객수 1 <span>만</span>") is None
+   and de.store_fans("관심고객수 1&#160;천") is None and de.store_fans("관심고객수 1&#xA0;k") is None
+   and de.store_fans("관심고객수 1\u200b만") is None and de.store_fans("관심고객수 1&#47564;") is None
+   and de.store_fans("관심고객수 <em>999</em><sup>+</sup>") is None and de.store_fans("관심고객수 999&plus;") is None,
+   "L5: 주석 · 다른 태그 · 숫자 기호 · 안 보이는 글자 · 글자 기호로 붙은 단위도 어림값이다")
+ok(de.store_fans("<span>관심고객수</span><span>1</span><span>만</span>") is None
+   and de.store_fans("<dt>관심고객수</dt><dd><b>1</b>.2만</dd>") is None,
+   "L5: 라벨 · 숫자 · 단위가 나란한 칸에 나뉘어 있어도 어림값이다")
+ok(de.store_fans("관심고객수 <b>12</b>,345") is None and de.store_fans("관심고객수 <b>12</b><b>345</b>") is None
+   and de.store_fans("관심고객수 12 345") is None,
+   "L5: 숫자가 태그 · 공백 너머로 이어지면 읽지 않는다(전체를 읽지 못했다)")
+ok(de.store_fans('<span class="a">관심고객수 12,345</span><span>만족도 4.8</span>') == 12345
+   and de.store_fans('<span>관심고객수 12,345</span><span>1,234개 상품</span>') == 12345
+   and de.store_fans('<li><span>관심고객수</span><em>12,345</em></li><li>만족도</li>') == 12345
+   and de.store_fans("<p>관심고객수 12,345<br>만족도 4.8</p>") == 12345,
+   "L5: 다음 칸 · 다음 줄의 글자는 단위로 보지 않는다(읽을 수 있는 값을 미확인으로 만들지 않는다)")
+ok(de.store_fans("관심고객수&nbsp;12,345</span>") == 12345 and de.store_fans("관심고객수 <!-- -->12,345<!-- -->명</span>") == 12345
+   and de.store_fans("관심고객수 <b>12,345</b> 명") == 12345,
+   "L5: 공백 기호 · 주석이 끼어도 정확한 수는 읽는다")
 ok(de.product_name('<meta property="og:title" content="[예시] 한우 곰탕 500g &amp; 3팩 : 예시상점">') == "[예시] 한우 곰탕 500g & 3팩", "상품명 — og:title 앞부분")
 ok(de.product_name('<meta content="곰탕 : 예시상점" property="og:title">') == "곰탕", "상품명 — 속성 순서가 바뀌어도")
 ok(de.product_name('<meta property="og:title" content="예시상점">') == "" and de.product_name("") == "", "상품명 — 구분이 없으면 쓰지 않는다")
@@ -416,7 +485,7 @@ ok(fs["seo"] == {"score": 29, "label": "개선 필요", "partial": ["상품명",
    "SEO: 상품명·순위를 못 받았으면 「너무 짧다」·「미노출」 문장을 싣지 않는다: %s" % fs["seo"])
 cs = pc.template(fs)
 ok("SEO 진단은 29점입니다." in cs["diag.bottleneck"] and "개선 필요" not in cs["diag.bottleneck"], "SEO: 빠진 값으로 계산된 점수에는 등급을 달지 않는다")
-ok(pc.validate(cs, fs)[1] == [], "SEO: 그 문장도 검사를 통과한다")
+ok({why for _, why in pc.validate(cs, fs)[1]} <= {"순위 미확인 칸"}, "SEO: 그 문장도 검사를 통과한다(잠긴 칸 말고는 걸리지 않는다): %s" % pc.validate(cs, fs)[1])
 sm = with_market(rank=12)
 sm["screen"]["seo"] = {"scores": {"total": 62, "detail": {"title_length": 31, "current_rank": 12}},
                        "suggestions": ["상품명이 너무 길면 가독성이 떨어집니다. 50자 이내를 권장합니다."]}
@@ -442,6 +511,34 @@ old_u["advertiser"]["competitor_comparison"] = {"items": [], "stats": {}}
 old_u["screen"]["seo"] = {"scores": {"total": 41}, "suggestions": ["200위 내 미노출 — 키워드 재설정 또는 상품명 최적화가 필요합니다."]}
 ok(pf.build(old_u)["seo"] == {"score": 41, "label": "보통", "suggestions": [], "partial": ["순위"]},
    "SEO: 순위를 못 쟀으면 진단 상세가 없어도 「미노출」 문장은 싣지 않는다(안 잰 것을 없다고 하지 않는다)")
+
+# ── 독립 확인 2차 L6 — SEO 「미노출」 문장은 제안서가 쓰는 순위와 맞을 때만 싣는다 ──
+MISS200 = "200위 내 미노출 — 키워드 재설정 또는 상품명 최적화가 필요합니다."
+l6 = with_market(rank=12)
+l6["screen"]["seo"] = {"scores": {"total": 41}, "suggestions": [MISS200, "리뷰를 더 모으면 좋습니다."]}
+f6 = pf.build(l6)
+ok(f6["rank"]["status"] == "노출" and f6["rank"]["rank"] == 12, "L6 준비: 제안서 순위는 노출 12위")
+ok(f6["seo"]["suggestions"] == ["리뷰를 더 모으면 좋습니다."] and f6["seo"].get("partial") == ["순위"],
+   "L6: 순위가 12위인데 SEO 문장이 「200위 내 미노출」이면 싣지 않고, 점수가 순위 없이 계산됐다고 알린다: %s" % f6["seo"])
+ok("미노출" not in json.dumps(f6["seo"], ensure_ascii=False) and not any("미노출" in v for v in pc.template(f6).values() if isinstance(v, str)),
+   "L6: 순위가 잡힌 제안서 어디에도 「미노출」이 남지 않는다")
+l6d = with_market(rank=12)
+l6d["screen"]["seo"] = {"scores": {"total": 62, "detail": {"title_length": 31, "current_rank": 12}}, "suggestions": [MISS200]}
+ok(pf.build(l6d)["seo"] == {"score": 62, "label": "보통", "suggestions": [], "partial": ["순위"]},
+   "L6: 진단 상세가 있어도 순위와 어긋난 「미노출」 문장은 싣지 않는다")
+l6s = with_market()
+l6s["advertiser"]["ranking"] = {"current_rank": None, "page_number": None, "total_searched": 80}
+l6s["screen"]["seo"] = {"scores": {"total": 41, "detail": {"title_length": 20}}, "suggestions": [MISS200, "검색 결과 미노출 — 상품명을 다듬어 주세요."]}
+f6s = pf.build(l6s)
+ok(f6s["rank"] == {"status": "미노출", "rank": None, "page": None, "searched": 80}, "L6 준비: 80위까지만 찾아본 미노출")
+ok(f6s["seo"]["suggestions"] == ["검색 결과 미노출 — 상품명을 다듬어 주세요."] and "partial" not in f6s["seo"],
+   "L6: 80위까지만 봤으면 「200위 내 미노출」은 싣지 않는다(본 것보다 넓게 말하지 않는다) · 깊이를 말하지 않는 문장은 그대로: %s" % f6s["seo"])
+l6k = with_market()
+l6k["advertiser"]["ranking"] = {"current_rank": None, "page_number": None, "total_searched": 80, "searched_depth": 200}
+l6k["screen"]["seo"] = {"scores": {"total": 41, "detail": {"title_length": 20}}, "suggestions": [MISS200]}
+ok(pf.build(l6k)["seo"]["suggestions"] == [MISS200], "L6: 200위까지 찾아봤으면 「200위 내 미노출」은 그대로 싣는다")
+ok(pf._seo(l6["screen"]) == {"score": 41, "label": "보통", "suggestions": [MISS200, "리뷰를 더 모으면 좋습니다."]},
+   "L6: 순위 사실값 없이 부르는 옛 호출은 종전 그대로")
 
 print(f"proposal_v3: {passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

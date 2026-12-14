@@ -5,6 +5,7 @@
 
 ⚠️ **지어내지 않는다** — 못 읽으면 ``None`` · ``""`` 이다. 0 으로 채우지 않는다(0 은 「재 보니 0」이다).
    숫자는 **전체를 읽을 수 있을 때만** 쓴다 — 「1.2만」을 1 로, 「1,2,3」을 123 으로 읽지 않는다(어림값 · 모르는 표기는 미확인).
+   숫자와 단위 사이에 태그 · 주석 · 공백 기호(&nbsp;)가 끼어 있어도 같다 — ``<b>1</b>만`` · ``1&nbsp;만`` 은 1 이 아니다(독립 확인 2차 L5).
 
 근거(2026-12-14 운영 보관분 300건 실측 · 진단 가지 proposal_probe · 읽기 전용)
   · 관심고객수 — 299건에 ``>관심고객수 12,345</span>`` 모양의 글자로 들어 있다(같은 span 안 · 숫자 앞 공백).
@@ -16,12 +17,89 @@ import re
 #: 관심고객수로 볼 수 있는 가장 큰 값 — 그보다 크면 다른 숫자를 잘못 읽은 것으로 보고 버린다.
 MAX_FANS = 50_000_000
 
+#: 공백으로 치는 것 — 공백 글자와 공백 기호(&nbsp; · &#160; · &#xA0;).
+_WS = r"(?:\s|&nbsp;|&#160;|&#[xX][aA]0;)"
 #: 숫자 덩어리를 끝까지 잡는다(쉼표 · 점 포함) — 「1.2만」의 1 · 「1,2,3」의 123 처럼 **일부만** 읽지 않으려고.
-_FANS_RX = re.compile(r"관심고객수\s*(?:<[^>]{0,200}>\s*){0,3}(\d[\d,.]{0,14})\s*([가-힣A-Za-z+%~]?)")
+#: 1번 묶음 = 「관심고객수」와 숫자 사이(공백 · 태그 최대 3개) · 2번 묶음 = 숫자.
+_FANS_RX = re.compile(r"관심고객수(" + _WS + r"*(?:<[^>]{0,200}>" + _WS + r"*){0,3})(\d[\d,.]{0,14})")
 #: 읽어도 되는 숫자 — 숫자만(12345)이거나 세 자리마다 쉼표(12,345). 그 밖은 모르는 표기다.
 _FANS_NUM_RX = re.compile(r"^(?:\d{1,3}(?:,\d{3})+|\d+)$")
 #: 숫자 바로 뒤에 붙으면 「어림값」이라는 뜻인 글자(1.2만 · 3천 · 12k · 999+) — 정확한 수가 아니므로 읽지 않는다.
 _FANS_APPROX_TAIL = frozenset("만천억조kKmM+~%")
+_TAG_RX = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9:-]*)[^<>]{0,400}?(/?)>")
+_ENTITY_RX = re.compile(r"&(?:#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});")
+#: 여닫는 짝이 없는 태그 — 깊이를 바꾸지 않는다.
+_VOID_TAGS = frozenset(("img", "input", "meta", "link", "wbr", "source", "area", "base", "col", "embed", "param", "track"))
+#: 줄을 가르는 태그 — 그 뒤는 다른 줄이다.
+_BREAK_TAGS = frozenset(("br", "hr"))
+#: 눈에 안 보이는 글자(폭 없는 공백 · 줄바꿈 금지 표시 · BOM).
+_ZERO_WIDTH = frozenset("\u200b\u200c\u200d\u2060\ufeff")
+#: 숫자 뒤를 살피는 한도 — 글자 수 · 태그 수.
+_TAIL_CHARS, _TAIL_TAGS = 400, 8
+
+
+def _levels(run):
+    """「관심고객수」와 숫자 사이 태그를 지나며 (숫자 자리의 깊이, 지나온 가장 얕은 깊이)를 센다. 라벨 자리가 0 이다.
+
+    가장 얕은 깊이가 라벨과 숫자를 함께 품는 상자다 — ``<span>관심고객수</span><em>7</em>`` 이면 -1."""
+    depth = floor = 0
+    for m in _TAG_RX.finditer(run):
+        name = m.group(2).lower()
+        if m.group(1):
+            depth -= 1
+            floor = min(floor, depth)
+        elif not m.group(3) and name not in _VOID_TAGS and name not in _BREAK_TAGS:
+            depth += 1
+    return depth, floor
+
+
+def _next_visible(src, pos, depth, floor):
+    """숫자 바로 뒤, **같은 상자 안에서** 처음 보이는 글자와 그다음 글자를 돌려준다(없으면 "").
+
+    공백 · 공백 기호 · 안 보이는 글자 · 주석 · 꾸밈 태그는 건너뛴다. 라벨과 숫자를 품은 상자를 벗어나거나
+    줄을 가르는 태그를 만나면 멈춘다(그 뒤는 다른 항목이다)."""
+    end = min(len(src), pos + _TAIL_CHARS)
+    tags = 0
+    while pos < end:
+        ch = src[pos]
+        if ch.isspace() or ch in _ZERO_WIDTH:
+            pos += 1
+            continue
+        if ch == "<":
+            if src.startswith("<!--", pos):
+                j = src.find("-->", pos + 4)
+                if j < 0:
+                    return ""
+                pos = j + 3
+                continue
+            m = _TAG_RX.match(src, pos)
+            if m:
+                name = m.group(2).lower()
+                if name in _BREAK_TAGS:
+                    return ""
+                if m.group(1):
+                    depth -= 1
+                    if depth < floor:
+                        return ""
+                elif not m.group(3) and name not in _VOID_TAGS:
+                    depth += 1
+                tags += 1
+                if tags > _TAIL_TAGS:
+                    return ""
+                pos = m.end()
+                continue
+        if ch == "&":
+            m = _ENTITY_RX.match(src, pos)
+            dec = _html.unescape(m.group(0)) if m else ""
+            if m and dec != m.group(0):
+                if not dec.strip() or all(c in _ZERO_WIDTH for c in dec):
+                    pos = m.end()
+                    continue
+                return dec[:1] + _html.unescape(src[m.end():m.end() + 12])[:1]
+        return _html.unescape(src[pos:pos + 12])[:2]
+    return ""
+
+
 _OG_RX = (
     re.compile(r"<meta[^>]+property=[\"']og:title[\"'][^>]*content=\"([^\"]*)\"", re.I),
     re.compile(r"<meta[^>]+property=[\"']og:title[\"'][^>]*content='([^']*)'", re.I),
@@ -36,9 +114,14 @@ def store_fans(html):
         m = _FANS_RX.search(html or "")
         if not m:
             return None
-        token, tail = m.group(1).rstrip(".,"), m.group(2)   # 문장 끝 마침표 · 쉼표는 숫자가 아니다
-        if tail in _FANS_APPROX_TAIL and tail:
-            return None                       # 「1.2만」「3천」「999+」 — 어림값은 미확인
+        src = html or ""
+        token = m.group(2).rstrip(".,")       # 문장 끝 마침표 · 쉼표는 숫자가 아니다
+        depth, floor = _levels(m.group(1))
+        nxt = _next_visible(src, m.end(2), depth, floor)
+        if nxt[:1] in _FANS_APPROX_TAIL and nxt:
+            return None                       # 「1.2만」「3천」「999+」「<b>1</b>만」「1&nbsp;만」 — 어림값은 미확인
+        if nxt[:1].isdigit() or (nxt[:1] in ".," and nxt[1:2].isdigit()):
+            return None                       # 「<b>12</b>,345」「12 345」 — 숫자가 더 이어진다(전체를 읽지 못했다)
         if not _FANS_NUM_RX.match(token):
             return None                       # 「1.2」「1,2,3」「12,34」 — 숫자 전체를 읽을 수 없으면 미확인
         n = int(token.replace(",", ""))
