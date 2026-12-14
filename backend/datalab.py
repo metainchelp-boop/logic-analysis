@@ -989,44 +989,65 @@ def _search_sum(data: dict) -> float:
 
 
 def get_proposal_search_trend(keyword: str):
-    """통합검색 일간 상대지수 28일을 같은 7일씩 묶는다. 자료가 빠지면 None."""
+    """통합검색 일간 상대지수 28일을 같은 7일씩 묶는다. 자료가 빠지면 None.
+
+    기준은 서울 기준 어제까지 28일이다. 네이버가 어제 값을 아직 내지 않아(새벽) 그 28일 가운데
+    **마지막 하루만** 없으면 그제까지 28일로 한 번만 더 묻는다. 그 밖의 빠짐은 그대로 None 이다.
+    돌려주는 startDate · endDate 가 실제로 읽은 기간이다(받는 쪽은 끝이 어제 또는 그제인지 본다).
+    """
     keyword = keyword.strip()
     if not keyword or not DATALAB_SEARCH_CLIENT_ID or not DATALAB_SEARCH_CLIENT_SECRET:
         return None
     last = datetime.now(timezone(timedelta(hours=9))).date() - timedelta(days=1)
+    out, only_last_day_missing = _proposal_search_window(keyword, last)
+    if out is None and only_last_day_missing:
+        # 지수는 물은 기간 안에서 가장 많았던 날이 100 인 상대값이라, 받은 27일을 그대로 쓰지 않고 기간을 옮겨 다시 묻는다.
+        logger.info("제안서 4주 추이: 어제 일간 값이 아직 없어 그제까지 28일로 다시 물음")
+        out, _ = _proposal_search_window(keyword, last - timedelta(days=1))
+    return out
+
+
+def _proposal_search_window(keyword: str, last):
+    """`last` 까지 28일을 물어 4주로 묶는다.
+
+    반환: (결과 또는 None, 마지막 하루만 비었는가). 뒤의 값은 그 28일 가운데 앞 27일은 모두 있고
+    마지막 날 하나만 없을 때만 True 다. 온전한 결과만 그 기간의 열쇠로 캐시한다.
+    """
     start = last - timedelta(days=27)
     key = f"proposal-search-v1|{last}|{keyword}"
     cached = _cache_get(key)
     if cached is not None:
-        return cached
+        return cached, False
 
     # 같은 조회 기간·키워드의 일간 값끼리만 비교한다. 쇼핑 클릭 추이와는 원천이 다르다.
     result = _datalab_search_post(_search_body(keyword, start.isoformat(), last.isoformat(), "date"))
     if (not isinstance(result, dict) or result.get("startDate") != start.isoformat()
             or result.get("endDate") != last.isoformat() or result.get("timeUnit") != "date"):
-        return None
+        return None, False
     groups = result.get("results")
     if not isinstance(groups, list) or len(groups) != 1 or not isinstance(groups[0], dict):
-        return None
+        return None, False
     group = groups[0]
     if group.get("title") != keyword or group.get("keywords") != [keyword]:
-        return None
+        return None, False
     points = group.get("data")
-    if not isinstance(points, list) or len(points) != 28:
-        return None
+    if not isinstance(points, list) or len(points) not in (27, 28):
+        return None, False
 
     by_day = {}
     for point in points:
         if not isinstance(point, dict) or not isinstance(point.get("period"), str):
-            return None
+            return None, False
         ratio = point.get("ratio")
         if type(ratio) not in (int, float) or not 0 <= ratio <= 100:
-            return None
+            return None, False
         by_day[point["period"]] = ratio
 
     dates = [(start + timedelta(days=i)).isoformat() for i in range(28)]
+    if len(points) == 27:
+        return None, set(by_day) == set(dates[:-1])
     if set(by_day) != set(dates):
-        return None
+        return None, False
     weeks = []
     for offset in range(0, 28, 7):
         week = dates[offset:offset + 7]
@@ -1036,7 +1057,7 @@ def get_proposal_search_trend(keyword: str):
     out = {"source": "NAVER_DATALAB_SEARCH", "keyword": keyword, "startDate": dates[0],
            "endDate": dates[-1], "weeks": weeks}
     _cache_set(key, out)
-    return out
+    return out, False
 
 
 def _month_shift(year: int, month: int, delta: int):
