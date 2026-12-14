@@ -999,8 +999,137 @@ jobs:
                 except Exception as e:
                     print("  (표시를 읽지 못했다: " + type(e).__name__ + ")")
             PY
+      - name: 👥 관심고객수 읽기 대조 (proposal_probe=fans · 읽기 전용 · 건수만)
+        if: ${{ github.event.inputs.proposal_probe == 'fans' }}
+        uses: appleboy/ssh-action@v1.0.3
+        env:
+          DX_GZ: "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"
+        with:
+          envs: DX_GZ
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          port: ${{ secrets.VPS_PORT }}
+          command_timeout: 240s
+          script: |
+            # ⚠️ 읽기 전용(DB mode=ro · 앱 파일 무접촉 — 후보 판 읽기 함수는 메모리에서만 돈다). 건수와 가린 모양만 찍는다 — 이름·숫자·주소는 찍지 않는다.
+            docker exec -i -e DX_GZ="$DX_GZ" logic-analysis python3 - <<'PY'
+            import os, sys, sqlite3, re, collections, zlib, gzip, base64, types, time
+            src = gzip.decompress(base64.b64decode(os.environ["DX_GZ"])).decode("utf-8")
+            de = types.ModuleType("detail_extras_candidate")
+            exec(compile(src, "detail_extras_candidate", "exec"), de.__dict__)
+            conn = sqlite3.connect("file:/app/data/logic_data.db?mode=ro", uri=True)
+            KEEP = ("관심고객수", "관심고객", "알림받기", "스토어찜", "찜하기", "찜")
+
+
+            def unpack(v):
+                if isinstance(v, (bytes, bytearray)):
+                    try:
+                        return zlib.decompress(bytes(v)).decode("utf-8", "replace")
+                    except Exception:
+                        return bytes(v).decode("utf-8", "replace")
+                return str(v or "")
+
+
+            def mask_text(s):
+                out, i = "", 0
+                while i < len(s):
+                    hit = next((w for w in KEEP if s.startswith(w, i)), None)
+                    if hit:
+                        out += hit
+                        i += len(hit)
+                        continue
+                    ch = s[i]
+                    if ch.isdigit():
+                        out += "9"
+                    elif "가" <= ch <= "힣":
+                        out += "가"
+                    elif ch.isalpha():
+                        out += "a"
+                    else:
+                        out += ch
+                    i += 1
+                out = re.sub(r"9[9,]*", "9", out)
+                out = re.sub(r"가+", "가", out)
+                out = re.sub(r"a+", "a", out)
+                return re.sub(r"\s+", " ", out)
+
+
+            def shape(frag):
+                parts = re.split(r"(<[^>]*>)", frag)
+                out = ""
+                for p in parts:
+                    if p.startswith("<"):
+                        m = re.match(r"<\s*(/?)\s*([a-zA-Z0-9]+)", p)
+                        if m:
+                            out += "<" + m.group(1) + m.group(2) + ">"
+                    else:
+                        out += mask_text(p)
+                return out[:240]
+
+
+            PLAIN = re.compile(r">\s*관심고객수\s*(\d[\d,]*)\s*<")
+            try:
+                rows = conn.execute("SELECT html FROM client_detail_html ORDER BY updated_at DESC LIMIT 300").fetchall()
+            except Exception as e:
+                rows = []
+                print("  보관 표 조회 실패: " + type(e).__name__)
+            c = collections.Counter()
+            digits = collections.Counter()
+            miss = collections.Counter()
+            diff = collections.Counter()
+            t0 = time.time()
+            for (v,) in rows:
+                html = unpack(v)
+                if len(html) < 500:
+                    c["짧아서 뺌"] += 1
+                    continue
+                c["본 것"] += 1
+                has = "관심고객" in html
+                c["「관심고객」 글자 있음"] += 1 if has else 0
+                pm = PLAIN.search(html)
+                plain = int(pm.group(1).replace(",", "")) if pm else None
+                try:
+                    new = de.store_fans(html)
+                except Exception as e:
+                    c["읽다 오류 " + type(e).__name__] += 1
+                    continue
+                if plain is not None:
+                    c["단순 꼴(한 칸에 라벨+숫자)"] += 1
+                if new is not None:
+                    c["후보 판이 읽음"] += 1
+                    digits[len(str(new))] += 1
+                if plain is not None and new == plain:
+                    c["단순 꼴과 같은 값"] += 1
+                elif plain is not None and new is None:
+                    c["단순 꼴인데 후보 판은 못 읽음"] += 1
+                    miss[shape(html[max(0, pm.start() - 40):pm.end() + 150])] += 1
+                elif plain is not None:
+                    c["단순 꼴과 다른 값"] += 1
+                    diff[shape(html[max(0, pm.start() - 40):pm.end() + 150])] += 1
+                elif new is not None:
+                    c["단순 꼴은 아닌데 후보 판이 읽음"] += 1
+                    p = html.find("관심고객")
+                    diff[shape(html[max(0, p - 40):p + 190])] += 1
+                elif has:
+                    c["글자는 있는데 둘 다 못 읽음"] += 1
+                    p = html.find("관심고객")
+                    miss[shape(html[max(0, p - 40):p + 190])] += 1
+            print("== 관심고객수 읽기 대조 — 최근 보관분 " + str(len(rows)) + "건 · " + str(round(time.time() - t0, 2)) + "초 ==")
+            for k, n in c.most_common():
+                print("  " + k + ": " + str(n))
+            print("  [읽은 값의 자릿수 분포] " + str(dict(sorted(digits.items()))))
+            print("  [못 읽은 자리의 모양 상위 8 — 글자·숫자 가림]")
+            for s, n in miss.most_common(8):
+                print("   " + str(n) + "회 | " + s)
+            print("  [단순 꼴과 다르게 읽은 자리의 모양 상위 8 — 글자·숫자 가림]")
+            for s, n in diff.most_common(8):
+                print("   " + str(n) + "회 | " + s)
+            conn.close()
+            PY
+
       - name: 📑 제안서 자료 확인 (proposal_probe=해시 · 읽기 전용)
-        if: ${{ github.event.inputs.proposal_probe != '' && github.event.inputs.proposal_probe != 'quota' }}
+        if: ${{ github.event.inputs.proposal_probe != '' && github.event.inputs.proposal_probe != 'quota' && github.event.inputs.proposal_probe != 'fans' }}
         uses: appleboy/ssh-action@v1.0.3
         env:
           PP_HASH: ${{ github.event.inputs.proposal_probe }}
