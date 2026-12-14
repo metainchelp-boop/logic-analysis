@@ -240,6 +240,10 @@ old["advertiser"]["ranking"] = {"current_rank": None, "total_searched": 80}
 ok(pf.build(old)["rank"]["status"] == "미노출", "옛 자료(표시 없음) — 1페이지를 봤으면 미노출")
 old["advertiser"]["ranking"] = {"current_rank": None, "total_searched": 0}
 ok(pf.build(old)["rank"]["status"] == "미확인", "옛 자료(표시 없음) — 본 상품이 0개면 미확인")
+old["advertiser"]["ranking"] = {"current_rank": None, "searched_depth": 500}
+r_depth = pf.build(old)
+ok(r_depth["rank"] == {"status": "미노출", "rank": None, "page": None, "searched": 500} and r_depth["flags"]["exposureGap"] is True,
+   "옛 자료(표시 없음) — 찾아본 깊이만 있어도 찾아본 것이다(미노출 · 깊이 유지): %s" % r_depth["rank"])
 ok(pf.build({"v3": True, "keyword": "x"})["rank"].get("reason") == "not_measured", "광고주 분석을 안 돌렸으면 미확인(안 잼)")
 
 # 순위를 모를 때의 규칙 문장 — 노출이 없다고 단정하지 않는다
@@ -256,6 +260,17 @@ v_ok2, v_bad2 = pc.validate({"summary.now": "현재 쇼핑 검색에서 미노�
 ok(dict(v_bad2).get("summary.now") == "순위 단정" and dict(v_bad2).get("diag.bottleneck") == "순위 단정" and "summary.problem" in v_ok2,
    "순위 미확인 — AI 가 노출이 없다고 쓰면 그 칸을 버린다")
 ok(pc.validate({"summary.now": "현재 쇼핑 검색에서 미노출 상태입니다."}, fm)[1] == [], "순위를 쟀으면 미노출이라고 써도 된다")
+v_ok3, v_bad3 = pc.validate({"summary.now": "순위 미확인은 미노출을 뜻하지 않습니다.",
+                             "summary.problem": "이 상품은 검색 결과에 나오지 않습니다.",
+                             "diag.situation": "노출은 확보했습니다.",
+                             "diag.bottleneck": "이미 1페이지에 올라와 있습니다.",
+                             "diag.opportunity": "상위 노출을 확보하는 것이 먼저이며, 순위는 상담 때 함께 확인해 우선순위를 정합니다."}, f)
+ok("summary.now" in v_ok3 and "diag.opportunity" in v_ok3, "순위 미확인 — 「미노출을 뜻하지 않는다」 · 계획을 말하는 문장은 살린다: %s" % v_bad3)
+ok(all(dict(v_bad3).get(k) == "순위 단정" for k in ("summary.problem", "diag.situation", "diag.bottleneck")),
+   "순위 미확인 — 「검색 결과에 나오지 않는다」(없다) · 「노출은 확보했다」「1페이지에 올라와 있다」(있다)는 버린다: %s" % v_bad3)
+ok(pc.validate({"summary.problem": "이 상품은 검색 결과에 나오지 않습니다.", "diag.situation": "노출은 확보했습니다."}, fm)[1] == [],
+   "순위를 쟀으면 그 문장들은 종전처럼 통과한다")
+ok(pc.validate(c, f)[1] == [], "순위 미확인 규칙 문장은 스스로의 검사를 통과한다: %s" % pc.validate(c, f)[1])
 ok("facts.rank.status" in pc.prompt(f, c) and "facts.product.name" in pc.prompt(f, c), "프롬프트에 순위·상품명 미확인 규칙")
 
 # 상품명을 모르면 「상품명에 ○○가 없다」고 하지 않는다 · 상세 HTML 의 상품명을 쓴다
@@ -325,6 +340,12 @@ ok(pf.build(it)["interest"] == {"storeFans": None, "wish": 31}, "하나만 읽�
 ok(de.store_fans('<span class="a" style="b: c;">관심고객수 12,345</span><div class="N"><button>') == 12345, "관심고객수 — 같은 span 안")
 ok(de.store_fans("<span>관심고객수</span> <em>7</em>") == 7 and de.store_fans("<p>알림받기</p>") is None, "관심고객수 — 태그 사이 · 없으면 None")
 ok(de.store_fans("관심고객수 99,999,999,999") is None, "관심고객수 — 상식 밖 숫자는 버린다")
+ok(de.store_fans("관심고객수 1.2만") is None and de.store_fans("관심고객수 3천") is None and de.store_fans("관심고객수 999+") is None,
+   "관심고객수 — 어림값(1.2만 · 3천 · 999+)은 일부만 읽지 않고 미확인")
+ok(de.store_fans("관심고객수 1,2,3") is None and de.store_fans("관심고객수 12,34") is None and de.store_fans("관심고객수 12.5") is None,
+   "관심고객수 — 모르는 숫자 표기는 미확인")
+ok(de.store_fans("관심고객수 0</span>") == 0 and de.store_fans("관심고객수 12345명") == 12345 and de.store_fans("관심고객수 1,234,567.") == 1234567,
+   "관심고객수 — 0 · 쉼표 없는 수 · 「명」 · 문장 끝 마침표는 읽는다")
 ok(de.product_name('<meta property="og:title" content="[예시] 한우 곰탕 500g &amp; 3팩 : 예시상점">') == "[예시] 한우 곰탕 500g & 3팩", "상품명 — og:title 앞부분")
 ok(de.product_name('<meta content="곰탕 : 예시상점" property="og:title">') == "곰탕", "상품명 — 속성 순서가 바뀌어도")
 ok(de.product_name('<meta property="og:title" content="예시상점">') == "" and de.product_name("") == "", "상품명 — 구분이 없으면 쓰지 않는다")
@@ -336,8 +357,12 @@ ok('"storeFans": result.get("storeFans")' in src_main and '"productName": result
 calls = []
 
 
-def _fake_datalab(kw, c1, c2, c3, rel):
+skips = []
+
+
+def _fake_datalab(kw, c1, c2, c3, rel, skip=()):
     calls.append((kw, c1, c2, c3, [r["keyword"] for r in rel][:2]))
+    skips.append(tuple(skip))
     return {"gender": {"male": 45, "female": 55}, "trend": {"months": [{"label": "%d월" % m, "ratio": m * 5} for m in range(1, 13)]}}
 
 
@@ -352,6 +377,17 @@ ok(e1["datalab"].get("categoryRefilled") == "식품" and "categoryDefaulted" not
    and e1["facts"]["datalab"]["gender"] == {"male": 45.0, "female": 55.0} and e1["facts"]["datalab"]["monthsSource"] == "search",
    "다시 받은 값으로 재료를 만든다")
 ok("categoryDefaulted" in e_in["datalab"] and "searchTrend" not in e_in, "받은 자료(payload)는 고치지 않는다")
+ok(skips == [("trend",)], "통합검색에서 받은 월별 추이는 쇼핑인사이트에서 또 받지 않는다(요일은 못 받았으니 받는다): %s" % skips)
+calls.clear()
+e_unknown = pv.enrich(e_in, api_key="", fetch=dict(FETCH, category_known=lambda c1: False))
+ok(calls == [] and e_unknown["datalab"].get("categoryDefaulted") is True and "categoryRefilled" not in e_unknown["datalab"]
+   and e_unknown["facts"]["datalab"]["categoryDefaulted"] is True and e_unknown["facts"]["datalab"]["gender"] is None,
+   "코드로 바꿀 수 없는 분류 — 다시 받지 않고 「기본 분류로 쟀다」 표시를 그대로 둔다")
+e_known = pv.enrich(e_in, api_key="", fetch=dict(FETCH, category_known=lambda c1: c1 == "식품"))
+ok(len(calls) == 1 and e_known["datalab"].get("categoryRefilled") == "식품", "코드로 바꿀 수 있는 분류는 다시 받는다")
+src_dl = open(os.path.join(HERE, "..", "datalab.py"), encoding="utf-8").read()
+ok("def category_known(" in src_dl and "return _match_category_code(cat1_name) or \"50000008\"" in src_dl
+   and '"category_known": _dl.category_known' in src_main, "분류 코드를 못 찾으면 기본값이라는 것을 서버가 가려 넘긴다")
 calls.clear()
 e2 = pv.enrich(bundle(), api_key="", fetch=FETCH)
 ok(calls == [] and e2["facts"]["datalab"]["peakDay"] == "수", "분류를 읽은 분석은 쇼핑인사이트를 다시 받지 않는다")
@@ -395,6 +431,17 @@ ok(pf.build(sn)["seo"]["suggestions"] == ["200위 내 미노출 — 키워드 �
 old_seo = bundle()
 old_seo["screen"]["seo"] = {"scores": {"total": 31}, "suggestions": [{"text": "상품명이 너무 짧습니다. 핵심 키워드와 속성을 추가하세요."}]}
 ok(pf.build(old_seo)["seo"]["suggestions"] == ["상품명이 너무 짧습니다. 핵심 키워드와 속성을 추가하세요."], "SEO: 진단 상세가 없는 옛 자료는 문장을 그대로 둔다")
+old_m = with_market()
+old_m["screen"]["seo"] = {"scores": {"total": 41}, "suggestions": ["200위 내 미노출 — 키워드 재설정 또는 상품명 최적화가 필요합니다."]}
+ok(pf.build(old_m)["seo"] == {"score": 41, "label": "보통", "suggestions": ["200위 내 미노출 — 키워드 재설정 또는 상품명 최적화가 필요합니다."]},
+   "SEO: 진단 상세가 없어도 순위를 쟀으면(미노출) 종전 그대로")
+old_u = bundle()
+old_u["advertiser"]["market_data_available"] = False
+old_u["advertiser"]["ranking"] = {"current_rank": None, "total_searched": 0}
+old_u["advertiser"]["competitor_comparison"] = {"items": [], "stats": {}}
+old_u["screen"]["seo"] = {"scores": {"total": 41}, "suggestions": ["200위 내 미노출 — 키워드 재설정 또는 상품명 최적화가 필요합니다."]}
+ok(pf.build(old_u)["seo"] == {"score": 41, "label": "보통", "suggestions": [], "partial": ["순위"]},
+   "SEO: 순위를 못 쟀으면 진단 상세가 없어도 「미노출」 문장은 싣지 않는다(안 잰 것을 없다고 하지 않는다)")
 
 print(f"proposal_v3: {passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

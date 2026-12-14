@@ -60,7 +60,17 @@ def add_fetched(out, fetch):
        (종전: 쇼핑인사이트만 썼고, 상품 분류를 못 읽으면 기본 분류로 재서 곰탕이 「5월·9월」로 나갔다.)
     ② datalab — 화면이 분류를 못 읽어 기본 분류로 잰 것(categoryDefaulted)이거나 아예 없으면,
        상세페이지에서 읽은 분류로 쇼핑인사이트를 다시 받는다(성별·연령·분류 인기 키워드).
-    ``fetch`` = {"search_months": f(kw), "search_days": f(kw), "datalab": f(kw, c1, c2, c3, related)} — 없는 것은 건너뛴다.
+       ⚠️ 그 분류를 쇼핑인사이트 분류 코드로 바꿀 수 없으면(``category_known`` 이 False) **다시 받지 않는다** —
+          받으면 또 기본 분류로 재게 되고, 그 값에 「올바른 분류로 받았다」는 표시가 붙는다(2026-12-14 검증 지적).
+       월별·요일 추이를 ①에서 이미 받았으면 쇼핑인사이트의 같은 지표는 건너뛴다(``skip`` — 호출 2회 절약).
+    ``fetch`` = {"search_months": f(kw), "search_days": f(kw), "datalab": f(kw, c1, c2, c3, related, skip),
+                 "category_known": f(c1) -> bool} — 없는 것은 건너뛴다(``category_known`` 이 없으면 가리지 않는다).
+
+    외부 호출 수(재사용 자료가 없을 때 · 제안서 한 건)
+      · 평소(화면이 분류를 읽은 자료)      — 통합검색 2회(월별 1 · 일별 1)
+      · 화면이 분류를 못 읽은 자료를 다시 받을 때 — 위 2회 + 쇼핑인사이트 성별 1 · 연령 1 · 분류 인기 키워드 2~4 = **6~8회**
+        (통합검색 추이를 못 받았으면 추이 1 · 요일 1 이 더해져 최대 10회)
+      같은 키워드 · 분류는 24시간 재사용한다. 하루 한도가 바닥나면 datalab 쪽 가드가 즉시 빈 값을 돌려주고 그 칸은 「미확인」이 된다.
     """
     if not isinstance(fetch, dict):
         return
@@ -85,9 +95,13 @@ def add_fetched(out, fetch):
     if callable(fn) and (not isinstance(dl, dict) or not dl or dl.get("categoryDefaulted")):
         try:
             cats = proposal_facts.category_levels(out)
+            known = fetch.get("category_known")
+            if cats and callable(known) and not known(cats[0]):
+                cats = []   # 코드로 바꿀 수 없는 분류 — 다시 받아도 기본 분류로 잰다. 받지 않고 「기본 분류로 쟀다」 표시를 그대로 둔다
             if cats:
                 c1, c2, c3 = (cats + ["", "", ""])[:3]
-                fresh = fn(kw, c1, c2, c3, _related_for_refill(out))
+                skip = tuple(name for name, key in (("trend", "months"), ("weekday", "days")) if st.get(key))
+                fresh = fn(kw, c1, c2, c3, _related_for_refill(out), skip)
                 if isinstance(fresh, dict) and any(fresh.get(k) for k in ("trend", "weekday", "gender", "age", "categoryKeywords")):
                     fresh = dict(fresh)
                     fresh.pop("categoryDefaulted", None)

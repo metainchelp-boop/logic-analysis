@@ -3543,12 +3543,19 @@ def _proposal_fetchers():
 
     · search_months / search_days — 네이버 통합검색 월별 13개월 · 일별 28일(키워드만으로 조회 · 24시간 재사용)
     · datalab — 상품 분류를 못 읽어 「생활/건강」 기본 분류로 잰 쇼핑인사이트를 상세페이지의 분류로 다시 받는다
-    어느 것이 실패해도 제안서는 나온다(그 칸이 「미확인」이 될 뿐)."""
+      (category_known — 그 분류를 코드로 바꿀 수 없으면 다시 받지 않는다 · skip — 통합검색에서 받은 추이는 또 받지 않는다)
+    어느 것이 실패해도 제안서는 나온다(그 칸이 「미확인」이 될 뿐).
+
+    안전 밸브 — 데이터랩 하루 한도가 빠듯해지면 재배포 없이 서버 .env 에서 끈다(PROPOSAL_EXTRA_FETCH_ENABLED=false).
+    끄면 화면이 받아 둔 자료만으로 제안서를 만든다(종전 동작)."""
+    if os.getenv("PROPOSAL_EXTRA_FETCH_ENABLED", "true").strip().lower() in ("false", "0", "off", "no"):
+        return {}
     import datalab as _dl
     return {
         "search_months": _dl.get_proposal_search_months,
         "search_days": _dl.get_proposal_search_days,
-        "datalab": lambda kw, c1, c2, c3, rel: _dl.analyze_datalab(kw, c1, rel, c2, c3),
+        "datalab": lambda kw, c1, c2, c3, rel, skip=(): _dl.analyze_datalab(kw, c1, rel, c2, c3, skip=skip),
+        "category_known": _dl.category_known,
     }
 
 

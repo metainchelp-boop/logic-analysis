@@ -261,8 +261,9 @@ def _detail(html_detail):
 def market_available(advertiser, shop_products=None):
     """쇼핑 경쟁 상품 자료를 받았는가 — True · False · None(광고주 분석을 아예 안 돌림).
 
-    서버가 알려 주면(market_data_available · 2026-11-16) 그 값. 옛 자료는 「1페이지에서 본 상품 수」로 가린다
-    (0개를 보고 「순위에 없다」고 할 수는 없다)."""
+    서버가 알려 주면(market_data_available · 2026-11-16) 그 값. 그 표시가 없는 옛 자료는 「실제로 본 상품이 있는가」로 가린다
+    — 1페이지에서 본 상품 수(total_searched) · 찾아본 깊이(searched_depth) · 찾아낸 순위 · 경쟁 상품 목록 중 하나라도 있으면
+    받은 것이다. 하나도 없으면 False 다(0개를 보고 「순위에 없다」고 할 수는 없다 — 종전에는 이 경우도 「미노출」이었다)."""
     adv = _d(advertiser)
     if not adv:
         return None
@@ -272,7 +273,7 @@ def market_available(advertiser, shop_products=None):
     rk = _d(adv.get("ranking"))
     if _l(_d(adv.get("competitor_comparison")).get("items")) or _l(shop_products):
         return True
-    if (to_int(rk.get("total_searched")) or 0) > 0 or (to_int(rk.get("current_rank")) or 0) > 0:
+    if any((to_int(rk.get(k)) or 0) > 0 for k in ("total_searched", "searched_depth", "current_rank")):
         return True
     return False
 

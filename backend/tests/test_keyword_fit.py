@@ -393,6 +393,15 @@ ok(kf.other_item_with_main("강아지육포", {"name": "수제 한우 육포 100
 ok(kf.Gate({"name": "수제 한우 육포 100g"}, "육포", today=D14).reason("강아지육포") is not None, "사람용 육포 집의 강아지육포는 어느 사유로든 탈락")
 ok(kf.Gate({"name": "예시 사리곰탕면 5입"}, "곰탕", today=D14).reason("사리곰탕") is None, "상품 쪽에 면 이름이 있으면 통과")
 ok(kf.other_item_with_main("빼빼로", {"name": "파베초콜릿"}, "초콜릿") is None, "메인 키워드를 품지 않은 말은 이 판정을 받지 않는다")
+# 면 판정이 엉뚱한 말을 빼지 않는가(2026-12-14 검증 지적 — '면수건'의 면은 소재, '고사리'는 나물)
+g_tw = kf.Gate({"name": "호텔 수건 10장", "category": "생활/건강 > 욕실용품 > 수건/타월", "categoryLeaf": "수건/타월"}, "수건", today=D14)
+ok(g_tw.reason("면수건") is None and g_tw.reason("순면수건") is None, "앞에 붙은 '면'은 소재다 — 면수건 · 순면수건 통과")
+ok(kf.other_item_with_main("면행주", {"name": "주방 행주 5매", "category": "생활/건강 > 주방용품"}, "행주") is None, "면행주도 소재")
+ok(kf.other_item_with_main("고사리나물", {"name": "건나물 모둠 200g", "category": "식품 > 농산물 > 나물"}, "나물") is None,
+   "'고사리'의 사리는 면이 아니다")
+ok(kf.other_item_with_main("곰탕면", {"name": "한우 곰탕 500g"}, "곰탕") == "other_form", "뒤에 붙은 '면'은 면 요리다 — 곰탕면")
+ok(kf.other_item_with_main("쌀국수", {"name": "신동진 쌀 10kg"}, "쌀") == "other_form", "쌀 파는 집의 쌀국수는 다른 형태")
+ok(kf.other_item_with_main("곰탕라면사리", {"name": "한우 곰탕 500g"}, "곰탕") == "other_form", "'○면사리'는 면이다")
 
 print(f"keyword_fit: {passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

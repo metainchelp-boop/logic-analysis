@@ -70,5 +70,38 @@ class ProposalSearchDaysTests(unittest.TestCase):
         self.assertEqual(self.store, {})
 
 
+class ProposalRefillBudgetTests(unittest.TestCase):
+    """맞춤제안서가 쇼핑인사이트를 다시 받을 때의 외부 호출 수 — 재사용 자료가 없고 소분류 결과가 모자란 최악의 경우."""
+
+    def setUp(self):
+        self.related = [{"keyword": f"연관어{i}", "totalVolume": 100 - i} for i in range(10)]
+        self.enterContext(patch.multiple(datalab, NAVER_CLIENT_ID="synthetic", NAVER_CLIENT_SECRET="synthetic"))
+        self.enterContext(patch.object(datalab, "_cache_get", return_value=None))
+        self.enterContext(patch.object(datalab, "_cache_set"))
+        self.enterContext(patch.object(datalab.time, "sleep"))
+        self.enterContext(patch.object(datalab, "datalab_quota_exhausted", return_value=False))
+        self.enterContext(patch.object(datalab, "_resolve_subcategory_cid", return_value=("50001234", "예시 소분류")))
+        self.upstream = self.enterContext(patch.object(datalab, "_datalab_post", return_value={}))
+
+    def test_default_fetches_everything_as_before(self):
+        datalab.analyze_datalab("예시 키워드", "식품", self.related, "예시 중분류", "예시 소분류")
+        self.assertEqual(self.upstream.call_count, 8)   # 성별 1 · 연령 1 · 추이 1 · 요일 1 · 분류 인기 키워드 4
+
+    def test_skip_trend_and_weekday_saves_two_calls(self):
+        datalab.analyze_datalab("예시 키워드", "식품", self.related, "예시 중분류", "예시 소분류", skip=("trend", "weekday"))
+        self.assertEqual(self.upstream.call_count, 6)   # 성별 1 · 연령 1 · 분류 인기 키워드 4
+        self.assertEqual([c.args[0] for c in self.upstream.call_args_list][:2],
+                         ["category/keyword/gender", "category/keyword/age"])
+
+    def test_category_known_only_when_code_is_found(self):
+        self.assertTrue(datalab.category_known("식품"))
+        self.assertTrue(datalab.category_known(" 생활/건강 "))
+        self.assertFalse(datalab.category_known("가상대분류"))
+        self.assertFalse(datalab.category_known(""))
+        self.assertFalse(datalab.category_known(None))
+        self.assertEqual(datalab._find_category_code("가상대분류"), "50000008")   # 종전 그대로 — 못 찾으면 기본 분류
+        self.assertEqual(datalab._find_category_code("식품"), "50000006")
+
+
 if __name__ == "__main__":
     unittest.main()

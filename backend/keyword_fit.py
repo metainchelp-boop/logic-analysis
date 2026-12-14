@@ -105,6 +105,8 @@ _FORM_KINDS = {
 #      ⚠️ 상품 쪽에 주재료가 없으면 판정하지 않는다(모르는 것을 「다르다」고 하지 않는다).
 #   ② 먹는 대상이 다르다 — 아기·강아지처럼 대상을 바꾸는 말이 붙었는데 상품 쪽에 그 대상이 없다('아이곰탕').
 #   ③ 면·라면 이름이다 — 면을 뜻하는 말이 붙었는데 상품 쪽에 없다('사리곰탕' 은 라면이다).
+#      ⚠️ '면' 한 글자는 **뒤에 붙었을 때만** 면 요리다('곰탕면'). 앞에 붙은 '면'은 소재(면수건 · 면행주 · 면티)다.
+#      ⚠️ '사리'는 그 말 자체이거나 '○면사리'일 때만 본다('고사리나물'의 고사리는 나물이다).
 #   한 글자 말('닭'·'소'·'면')은 글자 겹침 오탐이 커서 **붙은 말이 정확히 그 글자일 때만** 본다.
 MEAT_KINDS = (
     ("소", ("한우", "소고기", "쇠고기", "육우", "소")),
@@ -119,7 +121,8 @@ AUDIENCE_GROUPS = (
     ("강아지", "반려견", "애견", "펫"),
     ("고양이", "반려묘"),
 )
-NOODLE_WORDS = ("컵라면", "칼국수", "사리", "라면", "국수", "우동", "면")
+#: 글자만 겹쳐도 면 요리인 말(두 글자 이상). '사리'·'면'은 글자 겹침 오탐이 커서 _noodle_word 가 자리까지 본다.
+NOODLE_WORDS = ("컵라면", "칼국수", "라면", "국수", "우동")
 
 _UNIT_RX = re.compile(r"\d+(?:\.\d+)?\s*(?:kg|g|ml|l|개입|개|팩|병|box|박스|인분|매|장|cm|mm)?", re.I)
 _SPLIT_RX = r"[\s,/·()\[\]]+"
@@ -379,8 +382,9 @@ def is_other_variety(candidate, product: dict, keyword: str, cores) -> bool:
     return any(pc and pc not in ctx for pc in pieces)
 
 
-def _attached_pieces(candidate, keyword: str):
-    """후보가 메인 키워드를 통째로 품었을 때 그 앞뒤에 붙은 말(수식어·시즌어·정보 탐색어는 뗀 뒤). 품지 않았으면 None."""
+def _attached_sides(candidate, keyword: str):
+    """후보가 메인 키워드를 통째로 품었을 때 그 앞뒤에 붙은 말(수식어·시즌어·정보 탐색어는 뗀 뒤)을
+    자리와 함께 돌려준다 — [(붙은 말, 뒤에 붙었는가)]. 품지 않았으면 None."""
     main = strip_modifiers(keyword) or nospace(keyword)
     c = strip_modifiers(candidate)
     if not main or not c or main not in c or c == main:
@@ -392,7 +396,24 @@ def _attached_pieces(candidate, keyword: str):
     i = c.find(main)
     if i < 0:
         return None
-    return [pc for pc in (c[:i], c[i + len(main):]) if pc]
+    return [(pc, after) for pc, after in ((c[:i], False), (c[i + len(main):], True)) if pc]
+
+
+def _noodle_word(piece: str, after: bool) -> str:
+    """붙은 말이 면 요리를 뜻하는가 — 맞은 말을 돌려준다(아니면 '').
+
+    · '라면'·'국수'·'우동'·'칼국수'·'컵라면' — 그 글자가 들어 있으면 면이다('곰탕라면' · '쌀국수').
+    · '사리' — 그 말 자체이거나 '○면사리'·'사리면'일 때만('사리곰탕' · '라면사리'). '고사리'는 나물이다.
+    · '면' — **뒤에 붙은** 한 글자일 때만('곰탕면'). 앞에 붙은 '면'은 소재다('면수건' · '면행주').
+    """
+    for w in NOODLE_WORDS:
+        if w in piece:
+            return w
+    if piece == "사리" or piece.endswith("면사리") or piece == "사리면":
+        return "사리"
+    if piece == "면" and after:
+        return "면"
+    return ""
 
 
 def _word_hit(piece: str, words) -> str:
@@ -428,13 +449,13 @@ def other_item_with_main(candidate, product: dict, keyword: str):
     ② 먹는 대상이 다르다           → other_variety   ('아이곰탕' · '강아지육포' ← 상품 쪽에 그 대상이 없음)
     ③ 면·라면 이름이다             → other_form      ('사리곰탕' · '곰탕라면' ← 상품 쪽에 면이 없음)
     """
-    pieces = _attached_pieces(candidate, keyword)
+    pieces = _attached_sides(candidate, keyword)
     if not pieces:
         return None
     main = strip_modifiers(keyword) or nospace(keyword)
     ctx = _context(product)
     own_kinds = _meat_kinds_of_product(ctx, main)
-    for pc in pieces:
+    for pc, after in pieces:
         if pc in ctx:
             continue   # 붙은 말이 상품 쪽에 그대로 있다 — 같은 상품을 부르는 말
         kind = _meat_kind_of_piece(pc)
@@ -444,7 +465,7 @@ def other_item_with_main(candidate, product: dict, keyword: str):
                     if any(pc == w or pc == w + "용" or (len(w) >= 3 and w in pc) for w in g)), None)
         if grp and not any(w in ctx for w in grp):
             return "other_variety"
-        noodle = _word_hit(pc, NOODLE_WORDS)
+        noodle = _noodle_word(pc, after)
         if noodle and noodle not in ctx and noodle not in main:
             return "other_form"
     return None

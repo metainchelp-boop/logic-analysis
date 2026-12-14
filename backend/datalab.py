@@ -118,10 +118,10 @@ CATEGORY_MAP = {
 }
 
 # 부분 매칭 (category1 텍스트 → 코드)
-def _find_category_code(cat1_name: str) -> str:
-    """카테고리 이름으로 코드 찾기 (부분 매칭)"""
+def _match_category_code(cat1_name: str):
+    """대분류 이름 → 코드. 못 찾으면 None(기본값으로 채우지 않는다 — 채우는 것은 _find_category_code)."""
     if not cat1_name:
-        return "50000008"  # 기본: 생활/건강
+        return None
     # 정확 매칭
     if cat1_name in CATEGORY_MAP:
         return CATEGORY_MAP[cat1_name]
@@ -144,7 +144,20 @@ def _find_category_code(cat1_name: str) -> str:
     for kw, code in kw_map.items():
         if kw in cat1_name:
             return code
-    return "50000008"
+    return None
+
+
+def _find_category_code(cat1_name: str) -> str:
+    """카테고리 이름으로 코드 찾기 (부분 매칭). 못 찾으면 기본: 생활/건강."""
+    return _match_category_code(cat1_name) or "50000008"
+
+
+def category_known(cat1_name) -> bool:
+    """이 대분류 이름을 쇼핑인사이트 분류 코드로 바꿀 수 있는가.
+
+    못 바꾸면 analyze_datalab 은 「생활/건강」 기본 코드로 잰다 — 그 값은 이 상품의 분류가 아니다.
+    맞춤제안서가 쇼핑인사이트를 다시 받기 전에 이것으로 가린다(2026-12-14 검증 지적)."""
+    return bool(_match_category_code(str(cat1_name or "").strip()))
 
 
 # ==================== 중/소분류 카테고리 코드 런타임 확인 ====================
@@ -766,13 +779,17 @@ def get_category_popular_keywords(keyword: str, category_code: str, related_keyw
 
 # ==================== 통합 분석 함수 ====================
 def analyze_datalab(keyword: str, category1: str = "", related_keywords: list = None,
-                    category2: str = "", category3: str = "") -> dict:
+                    category2: str = "", category3: str = "", skip=()) -> dict:
     """모든 데이터랩 분석을 한 번에 실행 (지표별 24시간 재사용 — 2026-09-23 · 종전 1시간).
 
     ★ 지표별 개별 캐시(2026-07 검수 시스템): 성공한 지표는 보존하고 실패(빈값) 지표만
       다음 호출에서 재조회한다 → 검수 재조회 시 성공분은 API를 다시 쓰지 않아
       쿼터 낭비 없이 실데이터를 채울 수 있다. (기존 '전체 캐시'는 성별·연령이 빠지면
-      성공한 트렌드까지 통째로 버려 재실행마다 쿼터를 태우는 악순환이 있었음.)"""
+      성공한 트렌드까지 통째로 버려 재실행마다 쿼터를 태우는 악순환이 있었음.)
+
+    ``skip`` — 받지 않을 지표 이름("trend" · "weekday"). 맞춤제안서가 월별·요일 추이를 통합검색에서 이미 받았을 때
+      쇼핑인사이트의 같은 지표를 또 부르지 않으려고 쓴다(호출 2회 절약). 기본은 전부 받는다(종전 그대로)."""
+    skip = frozenset(skip or ())
     if not NAVER_CLIENT_ID or not NAVER_CLIENT_SECRET:
         logger.warning("데이터랩: 네이버 API 키 미설정")
         return {}
@@ -818,7 +835,8 @@ def analyze_datalab(keyword: str, category1: str = "", related_keywords: list = 
     # 3. 24개월 트렌드 (트렌드 차트 + 성장률 + 시즌 모두 커버, API 1건)
     trend_raw = None
     try:
-        trend_raw = _cached(kbase + "#trend", lambda: get_trend_24m(keyword, cat_code))
+        if "trend" not in skip:
+            trend_raw = _cached(kbase + "#trend", lambda: get_trend_24m(keyword, cat_code))
         if trend_raw:
             # 프론트에는 allMonths 제외 (내부 성장률 계산용)
             result["trend"] = {k: v for k, v in trend_raw.items() if k != "allMonths"}
@@ -836,7 +854,7 @@ def analyze_datalab(keyword: str, category1: str = "", related_keywords: list = 
 
     # 5. 요일별 검색 패턴
     try:
-        weekday = _cached(kbase + "#weekday", lambda: get_weekday_pattern(keyword, cat_code))
+        weekday = None if "weekday" in skip else _cached(kbase + "#weekday", lambda: get_weekday_pattern(keyword, cat_code))
         if weekday:
             result["weekday"] = weekday
     except Exception as e:
