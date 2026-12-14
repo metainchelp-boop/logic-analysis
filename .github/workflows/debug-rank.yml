@@ -1003,14 +1003,14 @@ jobs:
         if: ${{ github.event.inputs.proposal_probe == 'fans' }}
         uses: appleboy/ssh-action@v1.0.3
         env:
-          DX_GZ: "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"
+          DX_GZ: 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
         with:
           envs: DX_GZ
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
           port: ${{ secrets.VPS_PORT }}
-          command_timeout: 240s
+          command_timeout: 560s
           script: |
             # ⚠️ 읽기 전용(DB mode=ro · 앱 파일 무접촉 — 후보 판 읽기 함수는 메모리에서만 돈다). 건수와 가린 모양만 찍는다 — 이름·숫자·주소는 찍지 않는다.
             docker exec -i -e DX_GZ="$DX_GZ" logic-analysis python3 - <<'PY'
@@ -1080,6 +1080,21 @@ jobs:
             digits = collections.Counter()
             miss = collections.Counter()
             diff = collections.Counter()
+            sig = collections.Counter()
+            anc = collections.Counter()
+            depth = collections.Counter()
+            spent = []
+
+
+            def tk(t):
+                if t[0] == "T":
+                    x = re.sub(r"\s+", "", t[1])
+                    if not x:
+                        return None
+                    if x.startswith("+알림받기"):
+                        return "T:+알림받기"
+                    return "T(안보임)" if t[2] else "T"
+                return t[0] + ":" + re.sub(r"[^a-z0-9]", "?", str(t[1]))[:12]
             t0 = time.time()
             for (v,) in rows:
                 html = unpack(v)
@@ -1089,6 +1104,26 @@ jobs:
                 c["본 것"] += 1
                 has = "관심고객" in html
                 c["「관심고객」 글자 있음"] += 1 if has else 0
+                if has and hasattr(de, "_Tokens"):
+                    try:
+                        tp = de._Tokens()
+                        tp.feed(html)
+                        tp.close()
+                        tks = tp.toks
+                        for ti, tt in enumerate(tks):
+                            if tt[0] != "T" or "관심고객수" not in tt[1]:
+                                continue
+                            okm = bool(de._FANS_TEXT_RX.fullmatch(de._clean_text(tt[1])))
+                            back = [x for x in (tk(u) for u in tks[max(0, ti - 10):ti]) if x][-6:]
+                            fwd = [x for x in (tk(u) for u in tks[ti + 1:ti + 14]) if x][:7]
+                            head = ("꼴맞음" if okm else "꼴아님") + (" 안보임" if tt[2] else "")
+                            sig[head + " | " + " ".join(back) + " [글] " + " ".join(fwd)] += 1
+                            if ti and tks[ti - 1][0] == "S" and tks[ti - 1][2] is not None:
+                                an = tks[ti - 1][2]
+                                anc[head + " · " + ",".join(sorted(set(an)))] += 1
+                                depth[len(an)] += 1
+                    except Exception as e:
+                        c["토막 내다 오류 " + type(e).__name__] += 1
                 pm = PLAIN.search(html)
                 if not pm:
                     bare = re.sub(r"<!--.*?-->", "", html, flags=re.S)
@@ -1101,7 +1136,9 @@ jobs:
                             pass
                 plain = int(pm.group(1).replace(",", "")) if pm else None
                 try:
+                    t1 = time.time()
                     new = de.store_fans(html)
+                    spent.append(time.time() - t1)
                 except Exception as e:
                     c["읽다 오류 " + type(e).__name__] += 1
                     continue
@@ -1136,6 +1173,15 @@ jobs:
             print("  [단순 꼴과 다르게 읽은 자리의 모양 상위 8 — 글자·숫자 가림]")
             for s, n in diff.most_common(8):
                 print("   " + str(n) + "회 | " + s)
+            if spent:
+                print("  [한 건 읽는 시간] 평균 " + str(round(1000 * sum(spent) / len(spent))) + "ms · 최대 " + str(round(1000 * max(spent))) + "ms")
+            print("  [「관심고객수」 글 토막의 앞뒤 태그 모양 상위 12 — 태그 이름만]")
+            for s, n in sig.most_common(12):
+                print("   " + str(n) + "회 | " + s)
+            print("  [그 글을 품은 태그의 조상 태그 이름 모음 상위 8]")
+            for s, n in anc.most_common(8):
+                print("   " + str(n) + "회 | " + s)
+            print("  [조상 깊이 분포] " + str(dict(sorted(depth.items()))))
             conn.close()
             PY
 
