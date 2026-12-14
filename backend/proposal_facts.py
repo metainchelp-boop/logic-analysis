@@ -485,24 +485,83 @@ def _competitors(advertiser, shop_products):
 
 #: 쇼핑 검색 한 페이지의 상품 수 — 「5페이지」를 순위로 바꿀 때 쓴다(_rank 의 page 계산과 같은 값).
 SHOP_PAGE_SIZE = 40
-#: SEO 진단 문장이 **찾아봤는데 없었다**고 말하는 꼴 — 공백을 뗀 글에서 본다. 서버가 만드는 문장은 「200위 내 미노출 — …」 하나지만,
-#: 표기가 달라져도 같은 뜻이면 같은 검사를 받게 넓게 잡는다(독립 확인 3차 L6).
-_SEO_UNSEEN_RX = re.compile(r"미노출|노출되지않|노출이안|노출안됨|노출없|순위권밖|순위밖|권밖|찾을수없|보이지않|확인되지않")
-#: 그 문장이 말하는 「찾아본 깊이」 — 「200위 내」「1,000위 이내」「상위 200위권」「2천위」「5페이지」「TOP 200」.
+#: SEO 진단 문장(화면이 받은 /api/seo/analyze 의 suggestions) 가운데 **이 상품의 순위·노출을 말하는 문장**을 다루는 법(독립 확인 4차 L6).
+#:  ⚠️ 종전에는 「없었다」는 말꼴(_SEO_UNSEEN_RX)을 찾아 그 문장만 검사했다. 세 번 고쳐도 양쪽으로 틀렸다 —
+#:     「200위 안에 나오지 않습니다」는 말꼴 목록에 없어 12위 제안서에 실렸고, 「상품명에서 브랜드를 찾을 수 없습니다」는
+#:     순위 얘기가 아닌데 「찾을 수 없」에 걸려 빠졌다. 말꼴을 늘리는 것으로는 끝나지 않는다 → **기본을 「싣지 않음」으로 뒤집는다.**
+#:  ① 순위·노출·검색 위치를 말하는 낱말(_SEO_RANK_TALK_RX)이 든 문장은 「순위를 말하는 문장」이다.
+#:  ② 그 가운데 서버가 만드는 **일반 조언 두 문장**(_SEO_GENERAL_ADVICE)과 「상품명에 '…' 키워드를 포함시키세요」는 이 상품의 순위를
+#:     말하지 않으므로 그대로 싣는다.
+#:  ③ 나머지 「순위를 말하는 문장」은 제안서 순위 사실값과 맞는 것을 **기계로 확인할 수 있을 때만** 싣는다:
+#:     제안서 순위가 「미노출」이고 · 문장이 분명히 「없었다」를 말하고(_SEO_UNSEEN_RX) · 문장이 말하는 범위를 모두 숫자로 읽었고
+#:     · 그 범위가 찾아본 깊이 안일 때. 그 밖(순위 미확인 · 노출 · 뜻을 확인 못 함 · 범위를 못 읽음 · 본 것보다 넓음)은 싣지 않는다.
+#:  ④ 순위를 말하지 않는 문장은 건드리지 않는다.
+#: 서버가 만드는 일반 조언 — 글이 바뀌면 tests/test_proposal_v3.py 가 main.py 와 견줘 알려 준다.
+SEO_GENERAL_ADVICE = ("특수문자 사용을 줄이면 검색 노출에 유리합니다.",
+                      "네이버페이 연동 시 구매 전환율과 노출 순위가 개선됩니다.")
+_SEO_GENERAL_ADVICE = frozenset(nospace(x).lower().rstrip(".!") for x in SEO_GENERAL_ADVICE)
+#: 「상품명에 '분석 키워드' 키워드를 포함시키세요.」 — 따옴표 안은 분석 키워드라 어떤 낱말이든 올 수 있다(순위 얘기가 아니다).
+_SEO_KEYWORD_ADVICE_RX = re.compile(r"^상품명에'[^']{1,60}'키워드를포함시키세요\.?$")
+#: 숫자 대신 한글로 쓴 수 — 「이백위」「첫 번째」. 숫자로 읽지 못하므로 이런 범위가 든 문장은 싣지 않는다.
+_KNUM = "일이삼사오육칠팔구십백천만"
+#: ① 순위·노출·검색 위치를 말하는 낱말 — 공백을 떼고 소문자로 바꾼 글에서 본다. 「상세페이지」·「1등급」은 뺀다.
+_SEO_RANK_TALK_RX = re.compile(r"노출|순위|랭킹|랭크|등수|\d(?:천|만)?(?:위|등)(?!급|분|신)|[" + _KNUM + r"]+(?:위|등)(?!급|분|신|록)"
+                               r"|(?<!상세)페이지|첫화면|(?:top|톱|탑)\d|상위|하위권|최상단|검색결과|쇼핑탭|쇼핑검색(?!광고)"
+                               r"|검색(?:에서|에는|에도|에|하면|해도|했을때|시(?![장즌])|되|이안)")
+#: 「안 보인다/못 찾는다」 — 무엇이 어디서 안 보이는지 말하지 않으면 검색 결과 얘기로 본다(「쇼핑에서 찾을 수 없습니다」).
+#: 상품명·제목·상세페이지 **안에서** 무엇을 못 찾았다는 말(「상품명에서 브랜드를 찾을 수 없습니다」)은 순위 얘기가 아니다.
+_SEO_UNFOUND_RX = re.compile(r"찾을수없|찾지못|찾기어렵|보이지않|나오지않|나타나지않|뜨지않|안보입|안나옵|안나와")
+_SEO_INSIDE_RX = re.compile(r"상품명|제목|상세")
+#: ③ 「찾아봤는데 없었다」를 **분명히** 말하는 꼴 — 좁게 잡는다. 여기 없는 말꼴(「나오지 않습니다」)의 문장은 뜻을 확인하지 못한 것이라 싣지 않는다
+#:    (넓게 잡으면 「상위 노출에 문제가 보이지 않습니다」 같은 반대 뜻이 「미노출」 제안서에 실린다).
+_SEO_UNSEEN_RX = re.compile(r"미노출|노출되지않|노출이안됨|노출안됨|순위권밖|순위밖")
+#: 문장이 말하는 「찾아본 깊이」 — 「200위 내」「1,000위 이내」「상위 200위권」「2천위」「5페이지」「TOP 200」「첫 페이지」.
 #: 쉼표가 든 숫자를 통째로 읽는다(종전엔 「1,000위」의 '000' 만 읽어 깊이 0 과 견줬다).
-_SEO_DEPTH_RX = re.compile(r"(\d{1,3}(?:,\d{3})+|\d+)(천|만)?(위|등|페이지|쪽)|(?:top|톱|탑)(\d{1,3}(?:,\d{3})+|\d+)")
+_SEO_DEPTH_RX = re.compile(r"(\d{1,3}(?:,\d{3})+|\d+)(천|만)?(위|등|페이지|쪽)권?|(?:top|톱|탑)(\d{1,3}(?:,\d{3})+|\d+)|(첫|한)(?:페이지|쪽|화면)")
+#: 범위를 말하는 낱말 — 깊이를 읽어 낸 자리를 지우고도 이것이 남으면 **읽지 못한 범위**가 있다는 뜻이다(「두 번째 페이지」「이백위」).
+_SEO_SCOPE_RX = re.compile(r"\d(?:천|만)?(?:위|등)(?!급|분|신)|[" + _KNUM + r"]+(?:위|등)(?!급|분|신|록)|(?<!상세)페이지|첫화면|(?:top|톱|탑)\d")
 
 
 def _seo_depth_claims(text):
-    """SEO 진단 문장이 말하는 찾아본 깊이(순위 수)들 — 없으면 빈 목록. 「5페이지」는 200위로 바꾼다."""
+    """SEO 진단 문장이 말하는 찾아본 깊이(순위 수)들 — 없으면 빈 목록. 「5페이지」는 200위로, 「첫 페이지」는 40위로 바꾼다."""
     out = []
     for m in _SEO_DEPTH_RX.finditer(nospace(text).lower()):
+        if m.group(5):
+            out.append(SHOP_PAGE_SIZE)
+            continue
         if m.group(4):
             out.append(int(m.group(4).replace(",", "")))
             continue
         n = int(m.group(1).replace(",", "")) * {"천": 1000, "만": 10000}.get(m.group(2), 1)
         out.append(n * SHOP_PAGE_SIZE if m.group(3) in ("페이지", "쪽") else n)
     return out
+
+
+def _seo_rank_sentence(text):
+    """SEO 문장이 이 상품의 순위·노출을 말하는가 — 서버의 일반 조언은 아니다."""
+    tn = nospace(text).lower()
+    if tn.rstrip(".!") in _SEO_GENERAL_ADVICE or _SEO_KEYWORD_ADVICE_RX.match(tn):
+        return False
+    if _SEO_RANK_TALK_RX.search(tn):
+        return True
+    return bool(_SEO_UNFOUND_RX.search(tn)) and not _SEO_INSIDE_RX.search(tn)
+
+
+def _seo_rank_sentence_fits(text, status, depth):
+    """순위를 말하는 SEO 문장이 제안서 순위 사실값과 맞는 것을 확인할 수 있는가(③). (실어도 되는가, 순위와 어긋나는가)."""
+    tn = nospace(text).lower()
+    unseen = bool(_SEO_UNSEEN_RX.search(tn))
+    scoped = bool(_SEO_SCOPE_RX.search(tn))
+    if status == "노출":
+        return False, unseen or scoped        # 「없었다」·「○위 안」을 말하는데 제안서 순위는 잡혀 있다 — SEO 진단이 순위 없이 돌았다
+    if status != "미노출" or not unseen:
+        return False, False                   # 순위 미확인 · 「없었다」는 뜻인지 확인 못 함
+    if _SEO_SCOPE_RX.search(_SEO_DEPTH_RX.sub("", tn)):
+        return False, False                   # 범위를 말하는데 숫자로 읽지 못했다
+    claims = _seo_depth_claims(tn)
+    if claims and not (depth and depth >= max(claims)):
+        return False, False                   # 본 것(depth)보다 넓게 말한다
+    return True, False
 
 
 def _seo(screen, rank_known=True, rank=None):
@@ -517,7 +576,9 @@ def _seo(screen, rank_known=True, rank=None):
     ``rank`` 는 제안서가 쓰는 순위 사실값(_rank 결과). 「미노출」 문장은 **그 순위와 맞을 때만** 싣는다(독립 확인 2차 L6):
        · 제안서 순위가 「노출 12위」인데 SEO 문장이 「200위 내 미노출」 → 싣지 않는다. SEO 진단이 순위 없이 돌았다는 뜻이라 partial 에 「순위」를 넣는다.
        · 제안서 순위가 「미노출」이어도 찾아본 깊이가 문장의 「○위 내」보다 얕으면(또는 깊이를 모르면) 싣지 않는다 — 본 것보다 넓게 말하지 않는다.
-         깊이 표기는 「200위 내」뿐 아니라 「1,000위 이내」「상위 200위권」「2천위」「5페이지」「TOP 200」도 읽는다(독립 확인 3차 L6 · _seo_depth_claims).
+         깊이 표기는 「200위 내」뿐 아니라 「1,000위 이내」「상위 200위권」「2천위」「5페이지」「TOP 200」「첫 페이지」도 읽는다(_seo_depth_claims).
+       · 순위·노출을 말하는 문장은 **기본이 「싣지 않음」**이다 — 서버의 일반 조언이거나, 제안서 순위와 맞는 것을 확인할 수 있을 때만 싣는다
+         (독립 확인 4차 L6 · _seo_rank_sentence · _seo_rank_sentence_fits). 순위를 말하지 않는 문장은 건드리지 않는다.
        ``rank`` 를 안 주면(옛 호출) rank_known 만으로 가른다."""
     seo = _d(_d(screen).get("seo"))
     scores = _d(seo.get("scores"))
@@ -537,16 +598,15 @@ def _seo(screen, rank_known=True, rank=None):
             continue
         if not name_seen and "상품명이 너무 짧습니다" in t:
             continue
-        if _SEO_UNSEEN_RX.search(nospace(t)):
-            if not rank_known:
+        if rank is None:
+            # 순위 사실값 없이 부른 옛 호출 — 종전 그대로(순위를 모르면 「미노출」 문장만 뺀다).
+            if not rank_known and _SEO_UNSEEN_RX.search(nospace(t)):
                 continue
-            if status == "노출":
-                rank_conflict = True
+        elif _seo_rank_sentence(t):
+            fits, conflict = _seo_rank_sentence_fits(t, status, depth)
+            rank_conflict = rank_conflict or conflict
+            if not fits:
                 continue
-            if status == "미노출":
-                claims = _seo_depth_claims(t)
-                if claims and not (depth and depth >= max(claims)):
-                    continue   # 본 것(depth)보다 넓게 말한다 — 「1,000위 내」「상위 200위권」「5페이지」 어느 표기든
         sug.append(t)
     out = {"score": total, "label": "양호" if total >= 70 else "보통" if total >= 40 else "개선 필요",
            "suggestions": sug[:4]}
