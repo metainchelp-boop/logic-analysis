@@ -54,6 +54,10 @@ on:
         description: "서버 디스크·메모리·워커 재기동·백업·진짜 차단·2번 기계 신호 (on 이면 실행 · 읽기 전용 · IP·키워드 미출력)"
         required: false
         default: ""
+      proposal_probe:
+        description: "제안서 자료 확인 — 키워드 SHA-256 해시 1개(통합검색 월별·요일 지수 · 상세 HTML 안의 관심고객 표기 모양 · 읽기 전용 · 키워드·업체명·숫자 원문 미출력)"
+        required: false
+        default: ''
       report_gap:
         description: "보고서 빈칸 원인 — 키워드 SHA-256 해시(쉼표로 여러 개 · 빈칸이면 안 돈다 · 읽기 전용 · 키워드·업체명 미출력)"
         required: false
@@ -909,6 +913,160 @@ jobs:
                         except Exception: pass
                     a = len(U & full); b = len((U & part) - full); n = len(U)
                     out(f"[대상] {label} 1페이지 자료까지 쓰면 — 대상 {n}개 중 다 모음 {a}({round(a*100/max(n,1))}%) · 1페이지로 채움 {b} · 합계 {a+b}({round((a+b)*100/max(n,1))}%) · 빈 채로 {n-a-b}")
+            PY
+      - name: 📑 제안서 자료 확인 (proposal_probe=해시 · 읽기 전용)
+        if: ${{ github.event.inputs.proposal_probe != '' }}
+        uses: appleboy/ssh-action@v1.0.3
+        env:
+          PP_HASH: ${{ github.event.inputs.proposal_probe }}
+        with:
+          envs: PP_HASH
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          port: ${{ secrets.VPS_PORT }}
+          command_timeout: 240s
+          script: |
+            # ⚠️ 읽기 전용(DB mode=ro). 공개 저장소라 키워드는 해시로만 받고, 업체명·키워드·숫자 원문은 찍지 않는다.
+            KWH=$(printf '%s' "$PP_HASH" | tr -cd '0-9a-f,')
+            docker exec -i -e KWH="$KWH" logic-analysis python3 - <<'PY'
+            import os, sys, sqlite3, hashlib, re, collections, zlib
+            from datetime import datetime, timedelta, timezone
+            sys.path.insert(0, "/app")
+            H = {h.strip().lower() for h in os.environ.get("KWH", "").split(",") if h.strip()}
+            conn = sqlite3.connect("file:/app/data/logic_data.db?mode=ro", uri=True)
+
+
+            def hk(k):
+                return hashlib.sha256((k or "").strip().encode("utf-8")).hexdigest()
+
+
+            kw = None
+            try:
+                for (k,) in conn.execute("SELECT DISTINCT keyword FROM client_analyses"):
+                    if k and hk(k) in H:
+                        kw = k.strip()
+                        break
+            except Exception as e:
+                print("  분석 이력 조회 실패: " + type(e).__name__)
+            print("== 통합검색 · 쇼핑 추이 — 지정 키워드(해시로만 찾음 · 키워드 미출력) ==")
+            print("  키워드 찾음: " + ("예" if kw else "아니오"))
+            try:
+                import datalab
+                print("  통합검색 전용 키 사용: " + str(datalab.datalab_search_uses_separate_key())
+                      + " · 오늘 한도 소진: " + str(datalab.datalab_quota_exhausted()))
+                if kw:
+                    m = datalab.get_proposal_search_months(kw)
+                    print("  [통합검색 월별 13개월] " + (", ".join(p["month"] + ":" + str(p["ratio"]) for p in m["months"]) if m else "없음(None)"))
+                    last = datetime.now(timezone(timedelta(hours=9))).date() - timedelta(days=1)
+                    start = last - timedelta(days=27)
+                    r = datalab._datalab_search_post(datalab._search_body(kw, start.isoformat(), last.isoformat(), "date"))
+                    pts = datalab._search_points(r)
+                    wd = collections.defaultdict(list)
+                    for p in pts:
+                        wd[datetime.strptime(p["period"], "%Y-%m-%d").weekday()].append(p["ratio"])
+                    print("  [통합검색 일간 28일 → 요일 평균(월~일)] "
+                          + ", ".join(str(round(sum(wd[i]) / len(wd[i]), 1)) if wd[i] else "-" for i in range(7))
+                          + " · 받은 날 수 " + str(len(pts)))
+                    for label, cat in (("기본 분류(분류 모름일 때)", ""), ("식품", "식품")):
+                        code = datalab._find_category_code(cat)
+                        tr = datalab.get_trend_24m(kw, code) or {}
+                        ms = tr.get("months") or []
+                        print("  [쇼핑 클릭 추이 · " + label + " " + str(code) + "] 달 수 " + str(len(ms)) + " · "
+                              + ", ".join(str(x.get("label") or x.get("period")) + ":" + str(x.get("ratio")) for x in ms[-14:]))
+                        wp = datalab.get_weekday_pattern(kw, code) or {}
+                        print("    요일: " + (", ".join(str(d.get("label")) + ":" + str(d.get("index")) for d in (wp.get("days") or [])) or "없음"))
+            except Exception as e:
+                print("  추이 조회 실패: " + type(e).__name__ + " " + str(e)[:160])
+
+            print("== 상세 HTML 안의 「관심고객」 표기 모양 — 최근 보관분(이름·숫자·주소 가림) ==")
+            KEEP = ("관심고객수", "관심고객", "알림받기", "스토어찜", "찜하기", "찜")
+
+
+            def unpack(v):
+                if isinstance(v, (bytes, bytearray)):
+                    try:
+                        return zlib.decompress(bytes(v)).decode("utf-8", "replace")
+                    except Exception:
+                        return bytes(v).decode("utf-8", "replace")
+                return str(v or "")
+
+
+            def mask_text(s):
+                out, i = "", 0
+                while i < len(s):
+                    hit = next((w for w in KEEP if s.startswith(w, i)), None)
+                    if hit:
+                        out += hit
+                        i += len(hit)
+                        continue
+                    ch = s[i]
+                    if ch.isdigit():
+                        out += "9"
+                    elif "가" <= ch <= "힣":
+                        out += "가"
+                    elif ch.isalpha():
+                        out += "a"
+                    else:
+                        out += ch
+                    i += 1
+                out = re.sub(r"9[9,]*", "9", out)
+                out = re.sub(r"가+", "가", out)
+                out = re.sub(r"a+", "a", out)
+                return re.sub(r"\s+", " ", out)
+
+
+            def shape(frag):
+                parts = re.split(r"(<[^>]*>)", frag)
+                out = ""
+                for p in parts:
+                    if p.startswith("<"):
+                        m = re.match(r"<\s*(/?)\s*([a-zA-Z0-9]+)", p)
+                        if not m:
+                            continue
+                        c = re.search(r'class\s*=\s*\\?"([^"\\]*)', p)
+                        out += "<" + m.group(1) + m.group(2) + ((" ." + ".".join(c.group(1).split()[:3])) if c and not m.group(1) else "") + ">"
+                    else:
+                        out += mask_text(p)
+                return out[:260]
+
+
+            try:
+                rows = conn.execute("SELECT html FROM client_detail_html ORDER BY updated_at DESC LIMIT 300").fetchall()
+            except Exception as e:
+                rows = []
+                print("  보관 표 조회 실패: " + type(e).__name__)
+            n_html = n_hit = 0
+            shapes = collections.Counter()
+            keys = collections.Counter()
+            keylen = collections.defaultdict(collections.Counter)
+            WORDS = ("interest", "subscri", "notif", "fan", "keep", "zzim", "wish", "follow", "alarm", "friend", "customer", "storekeep")
+            for (v,) in rows:
+                html = unpack(v)
+                if len(html) < 500:
+                    continue
+                n_html += 1
+                pos = [m.start() for m in re.finditer("관심고객", html)][:3]
+                if pos:
+                    n_hit += 1
+                for p in pos:
+                    shapes[shape(html[max(0, p - 70):p + 170])] += 1
+                seen = set()
+                for m in re.finditer(r'\\?"([A-Za-z_]{3,40})\\?"\s*:\s*\\?"?(\d{1,9})\b', html):
+                    k = m.group(1)
+                    kl = k.lower()
+                    if any(w in kl for w in WORDS) and k not in seen:
+                        seen.add(k)
+                        keys[k] += 1
+                        keylen[k][len(m.group(2))] += 1
+            print("  본 HTML " + str(n_html) + "건 · 그중 「관심고객」 글자가 있는 것 " + str(n_hit) + "건")
+            print("  [표기 모양 상위 14]")
+            for s, c in shapes.most_common(14):
+                print("   " + str(c) + "회 | " + s)
+            print("  [숫자 값을 가진 관련 키 이름 — 나온 HTML 수 · 값 자릿수 분포]")
+            for k, c in keys.most_common(40):
+                print("   " + k + " · " + str(c) + "건 · 자릿수 " + str(dict(keylen[k])))
+            conn.close()
             PY
       - name: 🧾 보고서 빈칸 원인 (report_gap=해시 · 읽기 전용)
         if: ${{ github.event.inputs.report_gap != '' }}
