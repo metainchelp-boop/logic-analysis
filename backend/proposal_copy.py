@@ -518,7 +518,11 @@ def _today(f):
 def _banned_keywords(f):
     """문장에 나오면 안 되는 키워드 — 적합도 탈락 **전부**(정보 탐색어 제외) + 이 상품에 안 맞는 인기어·급상승어.
     ⚠️ 화면 표시용 excluded 는 검색량 상위 60개뿐이다 — 그것만 보면 61번째 이후 탈락어가 검사를 빠져나간다.
-    단 허용 키워드(공략·확장·메인·맞는 인기어) 안에 글자로 들어 있는 것은 빼 둔다(오탐 방지)."""
+    단 허용 키워드(공략·확장·메인·맞는 인기어) 안에 글자로 들어 있는 것은 빼 둔다(오탐 방지).
+
+    돌려주는 말은 **키워드 열쇠**(keyword_fit.kw_key — 글자 폭 · 공백 · 대소문자를 맞춘 것)다. 문장도 같은 열쇠로 바꿔 찾는다(validate).
+    탈락한 말은 어느 표기로 적어도 같은 말이다 — 관련어 '…패딩AB' 가 탈락했으면 문장의 '…패딩ＡＢ'(전각)도 걸린다.
+    (독립 확인 9차: 관련어 줄을 열쇠로 합치면서 두 번째 표기가 이 목록에서 빠져, 그 표기로 쓴 문장이 지나갔다.)"""
     kws = f.get("keywords") or {}
     dl = f.get("datalab") or {}
     # keywords.banned = 탈락 전부(표시 한도와 무관). 없으면(판본 2 초기 묶음) excluded 만으로 본다.
@@ -529,12 +533,12 @@ def _banned_keywords(f):
     allowed = [_get(f, "main.keyword", "")] + [t.get("keyword") for t in kws.get("targets") or []]
     allowed += [x.get("keyword") for g in (kws.get("groups") or {}).values() for x in g or []]
     allowed += [p.get("keyword") for p in _fit_only(dl.get("categoryPopular")) + _fit_only(dl.get("rising"))]
-    allowed_ns = [keyword_fit.nospace(a) for a in allowed if a]
+    allowed_k = [keyword_fit.kw_key(a) for a in allowed if a]
     out = []
     for b in bad:
-        ns = keyword_fit.nospace(b)
-        if len(ns) >= 2 and not any(ns in a for a in allowed_ns) and ns not in out:
-            out.append(ns)
+        k = keyword_fit.kw_key(b)
+        if len(k) >= 2 and not any(k in a for a in allowed_k) and k not in out:
+            out.append(k)
     return out
 
 
@@ -615,7 +619,9 @@ def validate(ai, f, base=None):
             bad.append((key, "태그"))
             continue
         vn = keyword_fit.nospace(v)
-        hit = next((b for b in banned_kw if b in vn), None)
+        # 탈락 키워드는 키워드 열쇠로 찾는다(폭만 다르게 적은 것도 같은 말) — 그 밖의 문장 검사는 종전 꼴(vn)로 본다.
+        vk = keyword_fit.kw_key(v)
+        hit = next((b for b in banned_kw if b in vk), None)
         if hit:
             bad.append((key, "탈락 키워드 " + hit))
             continue

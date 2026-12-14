@@ -170,7 +170,8 @@ def kw_key(s) -> str:
 
 
 def text_key(s) -> str:
-    """글자 폭과 대소문자만 맞춘 글(공백은 둔다) — 낱말 사이 공백을 지켜야 하는 대조에 쓴다(정보 탐색어 표지 · 상품명 앞 30자)."""
+    """글자 폭과 대소문자만 맞춘 글(공백은 둔다) — 글자 수를 세는 자리에만 쓴다(상품명 앞 30자).
+    ⚠️ 키워드를 판정하는 자리(정보 탐색어 표지 포함)는 kw_key 로 본다 — 공백을 두고 보면 같은 키워드가 띄어쓰기에 따라 갈린다(독립 확인 9차)."""
     return _nfkc(str(s or "")).lower()
 
 
@@ -302,6 +303,8 @@ def is_noise(candidate) -> bool:
 
 
 def is_info_intent(candidate) -> bool:
+    """정보를 알아보는 말인가 — 표지는 키워드 열쇠(_kw · 폭 · 공백 · 대소문자를 맞춘 글)에서 글자 겹침으로 찾는다.
+    한계 — 낱말 경계를 모른다. '발효능이버섯' · '발효 능이버섯' 은 같은 말이고 둘 다 '효능' 이 걸린다(시험에 적어 둠 · LIMIT10)."""
     s = _kw(candidate)
     return any(w in s for w in INFO_INTENT_WORDS)
 

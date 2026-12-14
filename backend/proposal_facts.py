@@ -45,7 +45,7 @@ _WEEKDAYS = ("월", "화", "수", "목", "금", "토", "일")
 #: 정보성(알아보는) 검색어 표지 — 구매까지 거리가 먼 말. 광고보다 체험단·블로그로 간다.
 _INFO_MARKERS = ("추천", "후기", "비교", "순위", "종류", "효능", "효과", "방법", "차이", "만들기",
                  "레시피", "뜻", "가격비교", "브랜드", "랭킹", "best", "BEST")
-_INFO_MARKERS_KEY = tuple(dict.fromkeys(keyword_fit.text_key(m) for m in _INFO_MARKERS))
+_INFO_MARKERS_KEY = tuple(dict.fromkeys(keyword_fit.kw_key(m) for m in _INFO_MARKERS))
 
 #: 상세페이지 필수 항목(analyze_detail_page metrics) — 화면 문구는 보고서와 같은 말로.
 _DETAIL_ITEMS = (
@@ -115,8 +115,8 @@ def _clean(s, n=None):
 
 
 def nospace(s):
-    """공백을 떼고 소문자로 — **문장**을 대조할 때만 쓴다(서버가 만든 SEO 조언 · 문장 검사에 넘기는 금지어 목록).
-    그쪽은 원문 그대로 견준다. ⚠️ 키워드끼리 같은 말인지는 kwkey 로 본다."""
+    """공백을 떼고 소문자로 — **서버가 만든 문장**(SEO 조언)을 대조할 때만 쓴다. 그쪽은 원문 그대로 견준다.
+    ⚠️ 키워드는 — 서로 견줄 때도, 문장 검사에 넘길 때도 — kwkey 로 본다."""
     return re.sub(r"\s+", "", str(s or "")).lower()
 
 
@@ -171,8 +171,12 @@ def _keyword_rows(related):
 
 
 def is_info_keyword(kw):
-    """정보를 알아보는 말인가 — 표지는 글자 폭 · 대소문자를 맞춘 글에서 찾는다('BEST' · 'Best' · 'ＢＥＳＴ' 는 같은 말). 공백은 둔다."""
-    s = keyword_fit.text_key(kw)
+    """정보를 알아보는 말인가 — 표지는 **키워드 열쇠**(폭 · 공백 · 대소문자를 맞춘 글)에서 글자 겹침으로 찾는다.
+
+    keyword_fit.is_info_intent 와 같은 꼴로 본다 — 한쪽은 공백을 두고 한쪽은 떼면 같은 키워드가 표기에 따라 갈린다(독립 확인 9차).
+    한계 — 낱말 경계를 모른다. 관련어는 공백 없이 들어오므로('발효능이버섯') 낱말 사이에 걸쳐 생긴 표지('효능')를 가릴 수 없고,
+    공백을 넣어 적은 것('발효 능이버섯')도 같은 말이라 같은 결과다. 공략에서 빠져 정보 갈래로 가는 쪽이다(시험에 적어 둠)."""
+    s = kwkey(kw)
     return any(m in s for m in _INFO_MARKERS_KEY) or keyword_fit.is_info_intent(kw)
 
 
@@ -721,14 +725,15 @@ EXCLUDED_SHOWN = 60
 
 
 def banned_keys(excluded):
-    """탈락 목록 전체 → 문장에 나오면 안 되는 말(공백 뗀 글자 · 중복 없음). 정보 탐색어는 정보 그룹에 쓰이므로 뺀다."""
+    """탈락 목록 전체 → 문장에 나오면 안 되는 말(키워드 열쇠 · 중복 없음). 정보 탐색어는 정보 그룹에 쓰이므로 뺀다.
+    문장 검사(proposal_copy._banned_keywords · validate)는 문장도 같은 열쇠로 바꿔 찾는다 — 어느 표기로 적어도 걸린다."""
     out = []
     for r in excluded or []:
         if r.get("reason") == "info_intent":
             continue
-        ns = nospace(r.get("keyword"))
-        if len(ns) >= 2 and ns not in out:
-            out.append(ns)
+        k = kwkey(r.get("keyword"))
+        if len(k) >= 2 and k not in out:
+            out.append(k)
     return out
 
 

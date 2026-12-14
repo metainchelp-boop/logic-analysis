@@ -680,5 +680,27 @@ ok(all(kf.Gate({"name": n}, "사각냄비", TODAY).reason("냄비") == "no_core"
    "L3(9차 · 선언한 한계): 목록 밖 기호로 이어 쓴 상품명은 한 덩어리로 본다('냄비' 한 줄이 빠진다) — 이 줄이 깨지면 조건 글의 한계 문장도 함께 고친다: %s"
    % [(n, kf.Gate({"name": n}, "사각냄비", TODAY).reason("냄비")) for n in LIMIT9])
 
+# L3(10차) — 독립 확인 9차 ②: 정보 탐색어 표지는 키워드 열쇠에서 찾는다. 띄어 적든 붙여 적든 · 폭을 어떻게 적든 같은 키워드는 같은 결과다.
+_g10 = kf.Gate({"name": "능이버섯 500g"}, "능이버섯", TODAY)
+_SP10 = [("능이버섯 효능", True), ("능이버섯 만드는 법", True), ("능이버섯 보관 방법", True), ("능이버섯 1kg", False), ("자연산 능이버섯", False)]
+_v10 = lambda k: (k, k.replace(" ", ""), " ".join(k.replace(" ", "")), _wide9(k), k.replace(" ", chr(0x3000)))   # noqa: E731
+
+
+
+def _ii10(k):
+    """판정기를 지난 줄에 「정보 탐색어」 표시가 붙었는가(공략에서만 빠진다) — 탈락한 줄이면 None."""
+    p_, e_ = _g10.split([{"keyword": k}])
+    return bool(p_[0].get("infoIntent")) if p_ else None
+
+
+ok(all(kf.is_info_intent(x) is w and _ii10(x) is w for k, w in _SP10 for x in _v10(k)),
+   "L3(10차): 정보 탐색어는 공백 · 폭을 어떻게 적어도 같은 결과다: %s" % [(x, kf.is_info_intent(x), _ii10(x)) for k, w in _SP10 for x in _v10(k) if _ii10(x) is not w][:4])
+# 한계(10차 · 선언) — 낱말 경계를 모른다. 낱말 사이에 걸쳐 생긴 표지('발효' + '능이버섯' → '효능')도 정보 탐색어로 본다.
+#   관련어는 붙여 적혀 들어온다('발효능이버섯'). 띄어 적은 쪽만 살리면 같은 키워드가 표기와 받은 순서에 따라 갈린다 — 공략에서 빠지는 쪽(보수적)으로 둔다.
+LIMIT10 = ["발효 능이버섯", "발효능이버섯", "발효" + chr(0x3000) + "능이버섯", "발 효 능 이 버 섯"]
+ok(all(kf.is_info_intent(k) and _ii10(k) is True and not kf.name_worthy(k) for k in LIMIT10),
+   "L3(10차 · 선언한 한계): 낱말 사이에 걸쳐 생긴 '효능' 도 정보 탐색어로 본다(띄어 적든 붙여 적든 같다) — 이 줄이 깨지면 조건 글의 한계 문장도 함께 고친다: %s"
+   % [(k, _ii10(k)) for k in LIMIT10])
+
 print(f"keyword_fit: {passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

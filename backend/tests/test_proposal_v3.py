@@ -1068,15 +1068,15 @@ _g9 = pf.group_keywords([_r9("냄비20cm", 300), _r9("냄비20" + _CM9, 200), _r
 ok([r["keyword"] for r in _g9["buy"]] == ["냄비20cm"] and [r["keyword"] for r in _g9["method"]] == ["편수냄비"],
    "L3(9차): 확장 갈래 — 공략 키워드 · 메인 키워드와 표기만 다른 말은 다른 갈래에 다시 나가지 않는다: %s" % [r["keyword"] for r in _g9["method"]])
 ok(all(pf.is_info_keyword(k) for k in ("냄비 best", "냄비 BEST", "냄비 Best", "냄비 ＢＥＳＴ", "냄비 추천", "냄비추천"))
-   and not any(pf.is_info_keyword(k) for k in ("스텐 냄비", "나비 교구", "편수냄비 20cm")),
-   "L3(9차): 정보 탐색어 표지는 폭 · 대소문자를 맞춘 글에서 찾는다(공백은 둔다 — '나비 교구' 는 '비교' 가 아니다)")
+   and not any(pf.is_info_keyword(k) for k in ("스텐 냄비", "편수냄비 20cm")),
+   "L3(9차 · 10차에 고침): 정보 탐색어 표지는 폭 · 대소문자를 맞춘 글에서 찾는다(공백도 뗀다 — 10차 줄에서 따로 본다)")
 _n9a, _n9b = _CM9 * 20 + " 사각냄비", "cm" * 20 + " 사각냄비"
 ok(pf.name_keyword_head(_n9a) == pf.name_keyword_head(_n9b) == "cm" * 15 and pf.name_keyword_head("ＡＢＣ 냄비", 5) == "abc 냄" and pf.name_keyword_head(None) == "",
    "L3(9차): 상품명 앞 30자는 글자 폭을 맞춘 글에서 센다 — 같은 상품명을 '㎝' 로 적든 'cm' 로 적든 같은 자리에서 끊긴다")
 ok(pf.kwkey(" 라면 냄비 ２０" + _CM9) == "라면냄비20cm" == _kf9.kw_key("라면냄비20CM") and pf.nospace(" ２０ ｃｍ ") == "２０ｃｍ",
    "L3(9차): 키워드 열쇠(kwkey)는 판정기의 꼴과 같다 · 문장 대조용 nospace 는 종전대로 폭을 건드리지 않는다")
 
-# 구조 — 키워드를 원문 꼴(nospace)로 견주는 자리가 다시 생기면 이 시험이 묻는다. nospace 는 서버가 만든 문장(SEO 조언)과 문장 검사용 금지어 목록에만 쓴다.
+# 구조 — 키워드를 원문 꼴(nospace)로 견주는 자리가 다시 생기면 이 시험이 묻는다. nospace 는 서버가 만든 문장(SEO 조언)에만 쓴다.
 _src9 = open(os.path.join(os.path.dirname(os.path.abspath(pf.__file__)), "proposal_facts.py"), encoding="utf-8").read().splitlines()
 _use9, _def9 = [], "(모듈)"
 for _ln in _src9:
@@ -1087,9 +1087,9 @@ for _ln in _src9:
         _def9 = "(모듈)"
     if "nospace(" in _ln and not _ln.lstrip().startswith(("#", "def nospace")):
         _use9.append((_def9, _ln.strip()[:60]))
-_ALLOW9 = {"_seo_advice_kind", "banned_keys", "(모듈)"}
+_ALLOW9 = {"_seo_advice_kind", "(모듈)"}   # 10차: 금지어 목록(banned_keys)도 열쇠로 담는다
 ok(_use9 and {d for d, _ in _use9} <= _ALLOW9 and all("SEO" in l or d != "(모듈)" for d, l in _use9),
-   "L3(9차 · 구조): proposal_facts 에서 nospace 를 쓰는 자리는 SEO 조언 대조와 금지어 목록뿐이다: %s" % sorted({d for d, _ in _use9}))
+   "L3(9차 · 구조 · 10차에 좁힘): proposal_facts 에서 nospace 를 쓰는 자리는 SEO 조언 대조뿐이다: %s" % sorted({d for d, _ in _use9}))
 ok("main_ns" not in "\n".join(_src9), "L3(9차 · 구조): 「메인 키워드와 같다」는 대조를 밖에서 따로 하지 않는다(Gate.is_main 한 곳)")
 
 
@@ -1134,6 +1134,135 @@ for _m9, _n9, _c9_, _r9_, _p9 in _BASES9:
 ok(not _diff9, "L3(9차): 입력의 표기만 바꾸면(전각 · 호환 단위 글자 · 대문자 · 두 표기를 함께 넣기) 직원 화면 응답과 제안서 재료가 같다: %s" % _diff9[:8])
 ok(any(_sig9(_b9(m, n, r, cat=c, popular=p))[0] for m, n, c, r, p in _BASES9) and all(_sig9(_b9(m, n, r, cat=c, popular=p))[2] for m, n, c, r, p in _BASES9),
    "L3(9차): 위 시험 줄에는 통과와 탈락이 함께 들어 있다(빈 통과 없음)")
+
+# L3(10차) — 독립 확인 9차:
+#   ① 9차에서 관련어 줄을 열쇠로 합치면서(먼저 들어온 표기만 남긴다) 두 번째 표기가 금지어 목록에서 빠졌다 — 그 표기로 쓴 AI 문장이 검사를 지나갔다
+#      (탈락어 '합성냄비패딩AB' · '합성냄비패딩ＡＢ' 를 함께 받으면 뒤엣것으로 쓴 문장이 채택). 금지어도 열쇠로 본다 — 목록은 열쇠로 담고, 문장도 열쇠로 바꿔 찾는다.
+#   ② 정보 탐색어 표지를 한쪽(proposal_facts.is_info_keyword)은 공백을 두고, 한쪽(keyword_fit.is_info_intent)은 떼고 찾았다 — 둘 다 열쇠에서 찾는다.
+_A10, _B10 = "합성냄비패딩AB", "합성냄비패딩ＡＢ"
+_WRITE10 = (_A10, _B10, "합성냄비패딩ab", "합성냄비패딩 AB", "합성 냄비 패딩 ＡＢ", "합성냄비패딩Ａb", "합성냄비패딩" + chr(0x3000) + "ａｂ")
+
+
+def _f10(kws, rank=12, main="합성냄비", name="합성냄비"):
+    bb = bundle() if rank == "unknown" else with_market(rank)
+    bb.pop("datalab", None)
+    bb["keyword"], bb["productName"], bb["related"] = main, name, _rel9(*kws)
+    return pf.build(bb)
+
+
+def _say10(f_, kw):
+    good_, bad_ = pc.validate({"data.gap1": "%s를 광고 키워드로 활용하세요." % kw}, f_)
+    return "채택" if "data.gap1" in good_ else str(dict(bad_).get("data.gap1"))
+
+
+_SETS10 = ([_A10], [_B10], [_A10, _B10], [_B10, _A10])
+_fs10 = [_f10(s_) for s_ in _SETS10]
+_res10 = [(s_, w, f_["keywords"]["banned"], _say10(f_, w)) for s_, f_ in zip(_SETS10, _fs10) for w in _WRITE10]
+ok(all(b_ == ["합성냄비패딩ab"] and r_ == "탈락 키워드 합성냄비패딩ab" for _, _, b_, r_ in _res10) and all(_say10(f_, "합성냄비") == "채택" for f_ in _fs10),
+   "L3(10차): 탈락한 관련어는 받은 표기 · 받은 순서 · 문장에 적힌 표기와 무관하게 AI 문장에서 걸린다(금지어 목록은 열쇠 하나 · 메인 키워드 문장은 채택): %s"
+   % [x for x in _res10 if x[3] != "탈락 키워드 합성냄비패딩ab"][:4])
+ok(all(len(f_["keywords"]["excluded"]) == 1 and f_["keywords"]["excluded"][0]["keyword"] == s_[0] for s_, f_ in zip(_SETS10, _fs10)),
+   "L3(10차): 화면에 보이는 탈락 줄은 9차 그대로 한 줄 · 먼저 들어온 표기(표기는 바꾸지 않는다 — 열쇠는 견줄 때만 쓴다)")
+_fu10 = _f10([_B10, _A10], rank="unknown")
+ok(pc.is_rank_unknown(_fu10) and _copy_mode("filter", lambda: [_say10(_fu10, w) for w in _WRITE10] == ["탈락 키워드 합성냄비패딩ab"] * len(_WRITE10)
+                                            and _say10(_fu10, "합성냄비") == "채택")
+   and _copy_mode(None, lambda: _say10(_fu10, _A10)) == "순위 미확인 — 규칙 문장만",
+   "L3(10차): 순위를 못 잰 제안서도 같다 — 「거르기」로 켜면 어느 표기든 탈락 키워드로 걸리고, 기본값이면 AI 문장을 아예 쓰지 않는다")
+_fa10 = _f10(["합성냄비 세트", _A10, "당근마켓 합성냄비"])
+ok([t["keyword"] for t in _fa10["keywords"]["targets"]] == ["합성냄비 세트"]
+   and all(_say10(_fa10, w) == "채택" for w in ("합성냄비 세트", "합성냄비세트", "합성냄비" + chr(0x3000) + "세트", "합성냄비", "합 성 냄 비 세 트"))
+   and all(_say10(_fa10, w).startswith("탈락 키워드 ") for w in ("당근마켓 합성냄비", "당근마켓합성냄비", "당근 마켓 합성 냄비", _B10)),
+   "L3(10차): 같은 묶음에서 — 공략 키워드는 어느 표기로 적어도 채택, 탈락 키워드는 어느 표기로 적어도 탈락")
+ok(pf.banned_keys([{"keyword": _B10, "reason": "no_core"}, {"keyword": "합성냄비패딩 ab", "reason": "other_form"}, {"keyword": "냄비 효능", "reason": "info_intent"},
+                   {"keyword": "ａ", "reason": "no_core"}, {"keyword": None, "reason": "no_core"}, {"keyword": "코스트코", "reason": "platform"}]) == ["합성냄비패딩ab", "코스트코"],
+   "L3(10차): 금지어 목록(banned_keys)은 키워드 열쇠로 담는다 — 표기만 다른 것은 하나 · 정보 탐색어와 한 글자는 뺀다")
+# 이미 저장된 제안서 — 금지어가 예전 꼴(공백만 뗀 글자 · 전각 그대로)로 들어 있어도 같은 열쇠로 읽는다(저장된 값은 고치지 않는다).
+_fo10 = _copy.deepcopy(_fs10[0])
+_fo10["keywords"]["banned"], _fo10["keywords"]["excluded"] = ["합성냄비패딩ＡＢ"], []
+ok(pc._banned_keywords(_fo10) == ["합성냄비패딩ab"] and all(_say10(_fo10, w) == "탈락 키워드 합성냄비패딩ab" for w in _WRITE10),
+   "L3(10차): 예전 꼴로 저장된 금지어도 문장 검사에서 같은 열쇠로 읽는다")
+
+# 선언(10차) — 「허용 키워드 안에 글자로 든 탈락어는 금지어에서 뺀다」(종전 규칙 · 오탐 방지)도 열쇠로 본다.
+#   종전(8 · 9차)에는 둘 다 반각으로 받은 때만 빠졌다. 한쪽이 전각이면 금지어로 남아, **공략 키워드를 그대로 적은 문장**이 탈락하고
+#   탈락어를 다른 폭으로 적은 문장은 채택됐다(표기에 따라 갈림). 지금은 네 가지 모두 「둘 다 반각」일 때와 같다.
+_EX10 = [("합성냄비AB", "냄비AB"), ("합성냄비AB", "냄비ＡＢ"), ("합성냄비ＡＢ", "냄비AB"), ("합성냄비ＡＢ", "냄비ＡＢ")]
+_ex10 = []
+for _t10, _x10 in _EX10:
+    _fe10 = _f10([_t10, _x10])
+    _ex10.append(([t["keyword"] for t in _fe10["keywords"]["targets"]], [(x["keyword"], x["reason"]) for x in _fe10["keywords"]["excluded"]],
+                  _fe10["keywords"]["banned"], pc._banned_keywords(_fe10), [_say10(_fe10, w) for w in ("합성냄비AB", "합성냄비ＡＢ", "냄비AB", "냄비ＡＢ")]))
+ok([(e[0], e[1]) for e in _ex10] == [([t], [(x, "no_core")]) for t, x in _EX10] and all(e[2] == ["냄비ab"] and e[3] == [] and e[4] == ["채택"] * 4 for e in _ex10),
+   "선언(10차): 공략 키워드 안에 든 탈락어는 받은 표기와 무관하게 금지어에서 빠진다 — 공략 키워드를 적은 문장은 어느 표기든 채택: %s" % [e[2:] for e in _ex10][:2])
+
+# 문장 검사까지 — 받은 표기와 문장에 적힌 표기를 바꿔도 「받느냐 버리느냐」가 같다(키워드가 같으면 결과가 같다).
+def _wan10(t):
+    return "".join(chr(ord(ch) + 0xFEE0) if ch.isascii() and ch.isalnum() else ch for ch in t)
+
+
+def _nosp10(t):
+    return t.replace(" ", "")
+
+
+def _spread10(t):
+    return " ".join(t.replace(" ", ""))
+
+
+_NOTE10 = (_wide9, _wan10, _unit9, str.upper, _nosp10)
+_WR10 = _NOTE10 + (_spread10,)
+_BASES10 = [("합성냄비", "합성냄비", ["합성냄비패딩ab", "합성냄비ab", "냄비ab", "당근마켓 합성냄비", "합성냄비 세트"]),
+            ("사각냄비", "사각/냄비 [스텐]", ["스텐냄비", "사각냄비 xl", "코스트코", "라면 사각냄비", "사각팬 ab"]),
+            ("곰탕", "한우 곰탕 abc", ["닭곰탕", "한우곰탕 abc", "사리곰탕", "곰탕 xl", "abc 곰탕"])]
+_diff10, _n10, _mix10 = [], 0, True
+for _m10, _nm10, _r10 in _BASES10:
+    _f0 = _f10(_r10, main=_m10, name=_nm10)
+    _b0 = {pf.kwkey(k): _say10(_f0, k) for k in _r10 + [_m10]}
+    _mix10 = _mix10 and "채택" in _b0.values() and any(v.startswith("탈락 키워드 ") for v in _b0.values()) and set(v.split(" ")[0] for v in _b0.values()) <= {"채택", "탈락"}
+    _vars10 = [("받은 표기 " + fn.__name__, _f10([fn(k) for k in _r10], main=fn(_m10), name=_nm10)) for fn in _NOTE10]
+    _vars10 += [("둘 함께 · 바꾼 것 먼저 " + fn.__name__, _f10([fn(k) for k in _r10] + _r10, main=_m10, name=_nm10)) for fn in _NOTE10]
+    _vars10 += [("둘 함께 · 원래 먼저 " + fn.__name__, _f10(_r10 + [fn(k) for k in _r10], main=_m10, name=_nm10)) for fn in _NOTE10[:2]]
+    _vars10 += [("상품명 전각", _f10(_r10, main=_m10, name=_wide9(_nm10))), ("순위 미확인", _f10([_wan10(k) for k in _r10] + _r10, rank="unknown", main=_m10, name=_nm10))]
+    for _lb10, _fv10 in [("바탕", _f0)] + _vars10:
+        for _k10 in _r10 + [_m10]:
+            for _fw10 in _WR10:
+                _n10 += 1
+                if _say10(_fv10, _fw10(_k10)) != _b0[pf.kwkey(_k10)]:
+                    _diff10.append((_m10, _lb10, _fw10.__name__, _k10))
+ok(not _diff10 and _n10 > 1500, "L3(10차): 받은 관련어의 표기 · 순서와 문장에 적힌 표기를 바꿔도 문장 검사 결과가 같다(%d 문장): %s" % (_n10, _diff10[:6]))
+ok(_mix10, "L3(10차): 위 시험 줄에는 채택과 탈락이 묶음마다 함께 들어 있다(빈 통과 없음)")
+
+# ② 정보 탐색어 — 공백을 넣어 적든 붙여 적든 같은 키워드는 같은 결과다(판정기 · 재료 함수 모두 열쇠에서 찾는다).
+_INFO10 = [("냄비 추천", True), ("냄비 만드는 법", True), ("냄비 Best", True), ("스텐 냄비", False), ("편수냄비 20cm", False), ("합성패딩 xl", False)]
+ok(all(pf.is_info_keyword(k) is w and pf.is_info_keyword(_nosp10(k)) is w and pf.is_info_keyword(_spread10(k)) is w and pf.is_info_keyword(_wide9(k)) is w for k, w in _INFO10),
+   "L3(10차): 정보 탐색어 표지는 키워드 열쇠에서 찾는다 — 공백 · 폭 · 대소문자를 어떻게 적어도 같은 결과")
+# 한계(10차 · 선언) — 낱말 경계를 모른다. 표지 글자가 낱말 사이에 걸쳐 생겨도 정보 탐색어로 본다(붙여 적은 것과 띄어 적은 것이 같은 말이기 때문이다).
+#   관련어는 붙여 적혀 들어오므로('발효능이버섯') 띄어 적은 쪽만 살리면 같은 키워드가 표기 · 받은 순서에 따라 갈린다. 공략에서 빠지는 쪽(보수적)이다.
+_LIMIT10 = ["발효 능이버섯", "발효능이버섯", "나비 교구", "나비교구"]
+ok([pf.is_info_keyword(k) for k in _LIMIT10] == [True] * 4 and [_kf9.is_info_intent(k) for k in _LIMIT10[:2]] == [True, True]
+   and [_api9(_b9("능이버섯", "능이버섯 500g", [k]))[2] for k in _LIMIT10[:2]] == [[(k, "info_intent")] for k in _LIMIT10[:2]]
+   and [x[1] for x in _api9(_b9("능이버섯", "능이버섯 500g", _LIMIT10[:2]))[2]] == ["info_intent"] == [x[1] for x in _api9(_b9("능이버섯", "능이버섯 500g", _LIMIT10[1::-1]))[2]],
+   "한계(10차 · 선언): 낱말 사이에 걸쳐 생긴 표지('발효 능이버섯' 의 '효능' · '나비 교구' 의 '비교')도 정보 탐색어로 본다 — 띄어 적든 붙여 적든 · 어느 것을 먼저 받든 같다")
+
+
+# 구조(10차) — 공백을 둔 꼴(text_key)이나 공백만 뗀 꼴(nospace)로 키워드를 보는 자리가 다시 생기면 이 시험이 묻는다.
+def _where10(lines, token):
+    out, cur = [], "(모듈)"
+    for ln in lines:
+        m_ = re.match(r"(?:def|class)\s+(\w+)", ln)
+        if m_:
+            cur = m_.group(1)
+        elif ln and not ln[0].isspace() and not ln.startswith(("#", ")", "]", "}")):
+            cur = "(모듈)"
+        if token in ln and not ln.lstrip().startswith("#") and not ln.startswith("def " + token):
+            out.append(cur)
+    return sorted(set(out))
+
+
+_srcc10 = open(os.path.join(os.path.dirname(os.path.abspath(pc.__file__)), "proposal_copy.py"), encoding="utf-8").read().splitlines()
+ok(_where10(_src9, "text_key(") == ["name_keyword_head"] and "_INFO_MARKERS_KEY = tuple(dict.fromkeys(keyword_fit.kw_key(m)" in "\n".join(_src9),
+   "L3(10차 · 구조): proposal_facts 에서 공백을 둔 꼴(text_key)은 상품명 앞 30자를 셀 때만 쓴다 · 정보 탐색어 표지는 열쇠로 만든다: %s" % _where10(_src9, "text_key("))
+ok("_banned_keywords" not in _where10(_srcc10, "nospace(") and _where10(_srcc10, "kw_key(") == ["_banned_keywords", "validate"],
+   "L3(10차 · 구조): 문장 검사의 금지어 목록은 공백만 뗀 꼴(nospace)로 만들지 않는다 — 목록과 문장 모두 열쇠(kw_key)로 본다: %s / %s"
+   % (_where10(_srcc10, "nospace("), _where10(_srcc10, "kw_key(")))
 
 print(f"proposal_v3: {passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)
