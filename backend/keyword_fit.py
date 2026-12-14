@@ -401,8 +401,9 @@ def _attached_sides(candidate, keyword: str):
     return [(pc, after) for pc, after in ((c[:i], False), (c[i + len(main):], True)) if pc]
 
 
-#: 메인 키워드가 이런 말로 끝나면 먹는 것이 아니라 도구·그릇이다 — 상품 분류를 모를 때만 본다(_front_noodle_is_dish).
-NONFOOD_HEADS = ("냄비", "그릇", "면기", "솥", "팬", "용기", "접시", "볼", "컵", "젓가락", "포트", "받침", "뚜껑", "집게", "국자",
+#: 메인 키워드가 이런 말로 끝나면 앞에 붙은 면 이름은 「그 면에 쓰는」 도구·그릇이라는 쓰임새다(_front_noodle_is_dish).
+#: 먹는 것 이름으로도 끝나는 말은 넣지 않는다('볼' — 믹싱볼과 치즈볼 · 그래서 그릇인 것이 분명한 '믹싱볼'·'샐러드볼'만 둔다).
+NONFOOD_HEADS = ("냄비", "그릇", "면기", "솥", "팬", "용기", "접시", "믹싱볼", "샐러드볼", "컵", "젓가락", "포트", "받침", "뚜껑", "집게", "국자",
                  "채반", "제면기", "조리기", "쿠커", "기계", "봉투", "포장지", "스티커", "건조대", "거치대", "보관함", "보관통", "트레이",
                  "타이머", "뜰채")
 #: 메인 키워드가 이런 말로 끝나면 앞에 붙은 면 이름은 「그 면에 쓰는」이라는 쓰임새다 — 면에 곁들이는 것('국수육수' · '라면김치').
@@ -414,22 +415,22 @@ NOODLE_SIDE_HEADS = ("육수", "국물", "장국", "다시", "고명", "토핑",
 #: ('출산/육아 > 이유식' · '가공식품 > 밀키트' · '생활/건강 > 반려동물 > 간식' — 독립 확인 4차 L3).
 FOOD_CATEGORY_MARKS = ("식품", "음식", "먹거리", "간식", "음료", "이유식", "분유", "간편식", "밀키트", "반찬", "과자", "농산물", "수산물",
                        "축산물", "김치", "면류", "사료")
-#: 네이버 쇼핑 대분류 가운데 먹는 것을 팔지 않는 분류 — 맨 위가 이것이면 먹는 것이 아니다.
+#: 분류 경로에 이런 것이 **함께** 있으면 먹는 것 표지를 믿지 않는다 — '주방용품 > 식품보관용기' · '가전 > 김치냉장고'는 먹는 것이 아니다.
+#: ⚠️ 이 표지들은 「먹는 것이 아니다」를 **확정하지 않는다**(독립 확인 5차 L3). 종전에는 맨 위가 '스포츠/레저'면 먹는 것이 아니라고 확정해
+#:    '스포츠/레저 > 캠핑 > 비상식량'의 '우동비상식량'이 통과했다 — 어느 대분류에든 먹는 것은 있고, 그 이름을 다 적어 둘 수 없다.
 NONFOOD_TOP_CATEGORIES = ("패션의류", "패션잡화", "화장품/미용", "디지털/가전", "가구/인테리어", "스포츠/레저", "도서")
-#: 먹는 것과 아닌 것이 섞인 대분류('생활/건강' · '출산/육아' · '여가/생활편의' · '면세점')에서는 경로에 이런 말이 있어야 도구·용품으로 본다.
 #: '용품'·'조리'처럼 넓은 말은 넣지 않는다('유아용품 > 유아식' · '간편조리식품'처럼 먹는 것을 품는 분류가 있다).
 NONFOOD_CATEGORY_MARKS = ("주방", "조리도구", "조리기구", "식기", "그릇", "냄비", "수납", "욕실", "청소", "세탁", "문구", "공구", "가전", "가구", "인테리어",
                           "완구", "의류", "잡화", "침구")
 
 
 def _is_food(product: dict):
-    """상품이 먹는 것인가 — True · False · None(모른다). **한쪽 표지만 있을 때만** 정한다(모르면 None → 엄격한 쪽).
+    """상품이 먹는 것으로 **확인되는가** — True 또는 None(확인 못 함). 「먹는 것이 아니다」는 분류로 정하지 않는다.
 
     · 분류 경로에 먹는 것 표지(FOOD_CATEGORY_MARKS)만 있으면 True.
-    · 먹는 것 표지는 없고, 맨 위가 먹는 것을 팔지 않는 대분류이거나 경로에 도구·용품 표지가 있으면 False.
-    · 분류가 없거나 · 어느 쪽 표지도 없거나 · **두 쪽 표지가 겹치면**('주방용품 > 식품보관용기' · '가전 > 김치냉장고') None —
-      「먹는 것이 아니다」도 「먹는 것이다」도 확정하지 않는다
-      (종전에는 맨 위가 '식품'으로 시작하지 않으면 모두 False 여서 '출산/육아 > 이유식'의 '우동이유식'이 통과했다).
+    · 분류가 없거나 · 먹는 것 표지가 없거나 · 도구 쪽 표지와 겹치면('주방용품 > 식품보관용기' · '가전 > 김치냉장고') None.
+    분류는 판정을 **더 엄격하게만** 만든다 — 먹는 것으로 확인되면 메인 키워드가 도구 말로 끝나도 통과시키지 않는다.
+    통과는 분류가 아니라 메인 키워드의 말(_front_noodle_is_dish)로만 정한다.
     """
     cat = re.sub(r"\s+", "", str(product.get("category") or ""))
     parts = [p for p in cat.split(">") if p]
@@ -437,30 +438,47 @@ def _is_food(product: dict):
         return None
     food = any(m in cat for m in FOOD_CATEGORY_MARKS)
     tool = parts[0] in NONFOOD_TOP_CATEGORIES or any(m in cat for m in NONFOOD_CATEGORY_MARKS)
-    if food == tool:
-        return None
-    return food
+    return True if food and not tool else None
 
 
-def _front_noodle_is_dish(product: dict, main: str) -> bool:
-    """메인 키워드 **앞에** 붙은 면 이름이 품목을 바꾸는가 — 기본은 「바꾼다」이고, 쓰임새가 분명할 때만 아니다.
+#: 도구·그릇 말 바로 앞에 오면 「분량」을 세는 말이다 — '곰탕한그릇' · '떡볶이2컵' · '모둠회한접시'는 먹는 것이다(그릇이 아니다).
+_SERVING_COUNT_RX = re.compile(r"(?:[한두세네몇반]|[0-9]|인분)$")
 
-    · 면에 곁들이는 것(NOODLE_SIDE_HEADS)이면 쓰임새다 — '국수육수'는 육수다.
-    · 먹는 것이 아닌 것이 **확실하면**(_is_food 가 False — 주방용품 등) 쓰임새다 — '라면냄비'·'국수그릇'은 그 냄비·그릇 그대로다.
-    · 먹는 것인지 모르면(분류가 없거나 표지가 없음) 메인 키워드가 도구·그릇 말(NONFOOD_HEADS · '○○세트' 포함)로 끝날 때만 쓰임새로 본다.
-    · 그 밖의 먹는 것은 품목이 바뀐다 — '우동밀키트'·'칼국수밀키트'는 스테이크 밀키트와, '라면떡볶이'는 떡볶이와 다른 상품이다.
-      모르면 넣지 않는 쪽이 안전하다(엉뚱한 상품의 말을 권하는 것이 권할 말 하나를 빼는 것보다 나쁘다).
+
+def _ends_with_tool(base: str) -> bool:
+    """메인 키워드가 도구·그릇 말(NONFOOD_HEADS)로 끝나는가 — 그 말 앞이 분량을 세는 말이면 아니다('국밥한그릇').
+
+    세는 말처럼 보이기만 해도 도구로 보지 않는다('만두그릇'의 '두') — 통과시키지 않는 쪽이 안전하다."""
+    for head in NONFOOD_HEADS:
+        if base.endswith(head):
+            stem = base[:-len(head)]
+            if not (stem and _SERVING_COUNT_RX.search(stem)):
+                return True
+    return False
+
+
+def _front_noodle_is_dish(product: dict, main: str, raw: str = "") -> bool:
+    """메인 키워드 **앞에** 붙은 면 이름이 품목을 바꾸는가 — 기본은 「바꾼다」이고, 통과시키는 꼴은 둘뿐이다(정해진 말 목록).
+
+    · 메인 키워드가 면에 곁들이는 것(NOODLE_SIDE_HEADS)으로 끝난다 — '국수육수'는 육수다.
+    · 메인 키워드가 도구·그릇 말(NONFOOD_HEADS · '○○세트' 포함)로 끝나고, 상품이 먹는 것으로 확인되지 않았다 —
+      '라면냄비'·'국수그릇'은 그 냄비·그릇 그대로다.
+    그 밖은 모두 다른 상품이다 — '우동밀키트'·'라면떡볶이'·'우동비상식량'. 분류가 무엇이든(주방용품 · 스포츠/레저 …) 같다.
+    모르면 넣지 않는 쪽이 안전하다(엉뚱한 상품의 말을 권하는 것이 권할 말 하나를 빼는 것보다 나쁘다).
+    대가 — 목록에 없는 도구 말로 끝나는 상품은 '라면○○' 같은 말 하나가 빠진다.
+    한계 — 도구 말로 끝나는 먹는 것 이름('○○한그릇'은 세는 말로 가린다)이 더 있어도, 분류가 먹는 것으로 확인되지 않으면 통과한다.
     """
     if main.endswith(NOODLE_SIDE_HEADS):
         return False
-    food = _is_food(product)
-    if food is False:
-        return False
-    if food is None:
-        base = main[:-2] if main.endswith("세트") and len(main) > 2 else main
-        if base.endswith(NONFOOD_HEADS):
-            return False
-    return True
+    if _is_food(product):
+        return True
+    # 꾸밈말을 뗀 말(main)과 떼기 전 말(raw) 둘 다 도구 말로 끝나야 한다 — 숫자는 꾸밈말로 떨어져 나가므로('떡볶이2컵' → '떡볶이컵')
+    # 분량을 세는 말은 떼기 전 말에서 본다.
+    for word in (main, nospace(raw) or main):
+        base = word[:-2] if word.endswith("세트") and len(word) > 2 else word
+        if not _ends_with_tool(base):
+            return True
+    return False
 
 
 def _noodle_word(piece: str, after: bool, front_is_dish: bool = False) -> str:
@@ -526,7 +544,7 @@ def other_item_with_main(candidate, product: dict, keyword: str):
     main = strip_modifiers(keyword) or nospace(keyword)
     ctx = _context(product)
     own_kinds = _meat_kinds_of_product(ctx, main)
-    front_is_dish = _front_noodle_is_dish(product, main)
+    front_is_dish = _front_noodle_is_dish(product, main, keyword)
     for pc, after in pieces:
         if pc in ctx:
             continue   # 붙은 말이 상품 쪽에 그대로 있다 — 같은 상품을 부르는 말

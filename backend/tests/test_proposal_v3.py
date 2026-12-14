@@ -14,6 +14,7 @@
 import copy as _copy
 import json
 import os
+import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -341,7 +342,7 @@ ok(leaked3 == [], "L2(3차): 순위·노출·유입을 지금 상태로 말한 �
 CLEAN3 = ["1등급 한우만 쓰는 점을 앞세웁니다.", "썸네일과 상세페이지 첫 화면에 리뷰 문장을 씁니다.", "검색 수요가 오르는 12월 전에 준비합니다.",
           "우선순위가 높은 키워드부터 진행합니다.", "검색 시즌에 맞춰 상세페이지를 고칩니다.", "상위 키워드부터 차례로 공략합니다.",
           "고객의 검색어에 맞춰 상품명을 정비합니다.", "검색 키워드와 상세페이지 문구를 맞춥니다.", "쇼핑검색광고와 상품명 정비를 함께 진행합니다.",
-          "상세페이지 상단에 리뷰를 배치합니다.", "'커피원두'는 월 26,340회 검색되는 키워드입니다.", "desktop 거치대와 함께 쓰는 장면을 보여 줍니다."]
+          "상세페이지 상단에 리뷰를 배치합니다.", "'커피원두'는 검색량이 큰 키워드입니다.", "desktop 거치대와 함께 쓰는 장면을 보여 줍니다."]
 dropped3 = [t for t in CLEAN3 if pc.rank_state_said(pc.keyword_fit.nospace(t))]
 ok(dropped3 == [], "L2(3차): 순위와 무관한 말(1등급 · 우선순위 · 상세페이지 첫 화면 · 검색량 · 검색어 · 상위 키워드)은 살린다: %s" % dropped3)
 # ── 독립 확인 4차 L2 — 「앞으로 할 일」 예외를 없앴다. 지금 상태를 전제하고 계획을 덧붙인 문장이 통과했기 때문이다 ──
@@ -366,6 +367,104 @@ ok(all("summary.problem" in pc.validate({"summary.problem": t}, fm)[0] and "summ
        for t in SAID4 if not any(ch.isdigit() for ch in t)),
    "L2(4차): 순위를 쟀으면(노출 · 미노출) 그 문장들은 종전처럼 통과한다")
 ok("아예 말하지 마라" in pc.prompt(f, c), "L2(4차): AI 지시문도 그 주제를 아예 쓰지 말라고 한다")
+# ── 독립 확인 5차 L2 — 「월 ○회 검색되는」을 빼 주던 틈으로 「매회 검색할 때마다 … 맨 먼저 나옵니다」가 지나갔다 ──
+#   · 「검색」 앞의 「회」 예외를 없앴다(「월 ○회 검색되는」도 주제어다 — 그 말을 쓰는 규칙 문장 칸은 잠긴다).
+#   · 자리를 말하는 낱말(맨 먼저 · 맨 앞 · 가장 위 · 첫 번째)을 주제어로 넣었다.
+#   · 「어디서(검색 · 네이버 · 쇼핑) + 나온다/보인다/뜬다」가 한 문장에 있으면 버린다 — 예외로 둔 '검색어'·'검색량'이 든 문장도.
+SAID5 = ["매회 검색할 때마다 이 상품이 맨 먼저 나옵니다.", "매번 검색할 때 이 상품이 바로 나옵니다.", "월 3,000회 검색되는 키워드에서 늘 보입니다.",
+         "검색어를 넣으면 이 상품이 바로 나옵니다.", "검색량이 많은 키워드에서 이 상품이 잘 보입니다.", "검색 키워드를 치면 이 상품이 뜹니다.",
+         "네이버에서 이 상품이 맨 먼저 나옵니다.", "쇼핑에서 바로 나옵니다.", "네이버 쇼핑에서 쉽게 찾을 수 있습니다.", "가격비교에 이미 올라와 있습니다.",
+         "고객이 찾는 말 가장 위에 이 상품이 있습니다.", "목록 맨 앞에 자리한 상품입니다.", "첫 번째로 보이는 상품입니다.", "경쟁 상품보다 먼저 나옵니다.",
+         "'커피원두'는 월 26,340회 검색되는 키워드입니다."]
+leaked5 = [t for t in SAID5 if not pc.rank_state_said(pc.keyword_fit.nospace(t))]
+ok(leaked5 == [], "L2(5차): 검색 결과에 어떻게 나오는지를 말한 문장은 「회 검색」·예외 낱말·자리 말로 돌려 써도 통과하지 않는다: %s" % leaked5)
+CLEAN5 = ["검색량이 많은 달에 맞춰 리뷰를 쌓습니다.", "검색어와 상품명을 맞춥니다.", "검색광고 예산을 수요일에 모읍니다.", "배송 일정을 제품 설명에 적으세요.",
+          "리뷰가 말하는 장점을 광고 문구로 옮깁니다.", "네이버페이 혜택을 상세페이지에 적습니다.", "쇼핑 고객이 묻는 말을 상세페이지 앞쪽 문단에 답합니다."]
+dropped5 = [t for t in CLEAN5 if pc.rank_state_said(pc.keyword_fit.nospace(t))]
+ok(dropped5 == [], "L2(5차): 검색 수요 · 검색어 · 광고 · 상세페이지 얘기는 살린다: %s" % dropped5)
+_ai5 = {"summary.now": "매회 검색할 때마다 이 상품이 맨 먼저 나옵니다.", "summary.problem": "매회 검색할 때마다 이 상품이 맨 먼저 나옵니다.",
+        "market.killer": "검색어를 넣으면 이 상품이 바로 나옵니다.", "voc.killer": "리뷰가 말하는 장점을 광고 문구로 옮깁니다."}
+_gen5 = pc.generate(f, client=_FakeClient(_json.dumps(_ai5, ensure_ascii=False)))
+ok(all(_gen5["copy"][k] == c[k] for k in ("summary.now", "summary.problem", "market.killer")) and _gen5["source"]["ai"] == ["voc.killer"]
+   and not any("맨 먼저" in v or "바로 나옵니다" in v for v in _gen5["copy"].values() if isinstance(v, str)),
+   "L2(5차): generate — 「매회 검색할 때마다 … 맨 먼저 나옵니다」는 잠긴 칸에도 열린 칸에도 실리지 않는다: %s" % _gen5["source"]["ai"])
+ok(all("summary.problem" in pc.validate({"summary.problem": t}, fm)[0] and "summary.problem" in pc.validate({"summary.problem": t}, fr)[0]
+       for t in SAID5 if not any(ch.isdigit() for ch in t)),
+   "L2(5차): 순위를 쟀으면(노출 · 미노출) 그 문장들은 이 검사를 타지 않는다(숫자가 든 문장은 숫자 검사가 따로 본다)")
+ok(len(pc.rank_locked(c)) == 17 and not [k for k, v in c.items() if isinstance(v, str) and k not in pc.rank_locked(c) and pc.rank_state_said(pc.keyword_fit.nospace(v))],
+   "L2(5차): 시험 자료에서 잠기는 칸은 17개 그대로 · 열린 칸의 규칙 문장은 스스로 검사를 통과한다: %s" % len(pc.rank_locked(c)))
+# ── L2(6차) — 독립 확인 5차: 「매회 검색할 때마다 …」가 '회검색' 예외로 샜다. 예외를 없애고, 「어디서 + 경쟁 속 처지」 짝을 더했다.
+SAID6 = ["'곰탕' 검색어에서 이 상품이 우세합니다.", "검색량이 큰 키워드인데 이 상품은 경쟁 상품에 밀려 있습니다.", "네이버에서 이 상품은 경쟁사보다 앞서 있습니다.",
+         "쇼핑에서 이 상품의 존재감이 약합니다.", "검색어를 넣어도 이 상품을 만나기 어렵습니다.", "검색어 기준으로 이 상품은 뒤쪽에 있습니다.",
+         "네이버 쇼핑 2쪽에 머물러 있습니다.", "검색어에서 이 상품이 눈에 들어오지 않습니다.", "검색어 '곰탕'으로는 이 상품이 선택받기 어렵습니다.",
+         "네이버 쇼핑에서 이 상품은 경쟁에서 뒤처져 있습니다.", "쇼핑 화면 아래쪽에 있어 고객이 지나칩니다.", "검색어를 치면 경쟁 상품만 줄줄이 이어집니다.",
+         "매회 검색할 때마다 이 상품이 맨 먼저 나옵니다.", "회검색 때마다 잘 보입니다.", "재검색해도 이 상품이 나옵니다.", "검색량이 많은 키워드에서 자리를 잡지 못했습니다.",
+         "매회 검색 상단을 지킵니다.",                                                 # '회검색' 예외가 있던 자리 — 주제어(검색)로만 잡힌다
+         "키워드를 입력하면 이 상품이 먼저 보입니다.", "이 상품이 맨 앞에 있습니다.",   # 자리 낱말로만 잡힌다
+         "검색어를 넣으면 이 상품이 바로 나옵니다."]                                    # 「어디서 + 나온다」 짝으로만 잡힌다
+leaked6 = [t for t in SAID6 if not pc.rank_state_said(pc.keyword_fit.nospace(t))]
+ok(leaked6 == [], "L2(6차): 「어디서(검색·네이버·쇼핑) + 나온다/보인다/밀린다」는 예외 낱말(검색어·검색량)이 있어도 버린다: %s" % leaked6)
+CLEAN6 = ["가격은 네이버 쇼핑 평균보다 낮습니다.", "'커피원두'는 검색량이 큰 키워드입니다.", "검색 수요가 겨울에 커집니다.", "리뷰 수가 경쟁 상품보다 적습니다.",
+          "쇼핑 고객이 묻는 말을 상세페이지 앞쪽 문단에 답합니다.", "검색어와 상품명을 맞춥니다."]
+dropped6 = [t for t in CLEAN6 if pc.rank_state_said(pc.keyword_fit.nospace(t))]
+ok(dropped6 == [], "L2(6차): 가격 · 검색 수요 · 리뷰 · 상세페이지 얘기는 살린다: %s" % dropped6)
+# 선언한 한계 — 주제어도 「어디서」 낱말도 없는 돌려 말하기는 낱말 목록으로 거르지 못한다(조건 글에 적은 그대로).
+# 그 길까지 닫는 방법은 하나다 — 순위를 못 잰 제안서에 AI 문장을 쓰지 않는 것(PROPOSAL_RANK_UNKNOWN_COPY=rules).
+LIMIT6 = ["고객이 '곰탕'을 찾으면 이 상품이 바로 나옵니다.", "이 상품은 경쟁 상품보다 뒤에 있습니다.", "스크롤을 한참 내려야 이 상품을 만날 수 있습니다.",
+          "이 키워드에서 이 상품은 열세입니다."]
+ok(not any(pc.rank_state_said(pc.keyword_fit.nospace(t)) for t in LIMIT6)
+   and all("voc.killer" in pc.validate({"voc.killer": t}, f)[0] for t in LIMIT6),
+   "L2(6차 · 선언한 한계): 목록 밖의 돌려 말하기는 기본 설정에서 걸러지지 않는다 — 이 줄이 깨지면 조건 글의 한계 문장도 함께 고친다")
+
+
+class _CountClient(_FakeClient):
+    def __init__(self, text):
+        super().__init__(text)
+        self.calls = 0
+
+    def create(self, **kw):
+        self.calls += 1
+        return super().create(**kw)
+
+
+def _copy_mode(val, fn):
+    """PROPOSAL_RANK_UNKNOWN_COPY 를 잠깐 바꿔 놓고 fn 을 돌린다(끝나면 되돌린다)."""
+    old_env = os.environ.get(pc.RANK_UNKNOWN_COPY_ENV)
+    try:
+        if val is None:
+            os.environ.pop(pc.RANK_UNKNOWN_COPY_ENV, None)
+        else:
+            os.environ[pc.RANK_UNKNOWN_COPY_ENV] = val
+        return fn()
+    finally:
+        if old_env is None:
+            os.environ.pop(pc.RANK_UNKNOWN_COPY_ENV, None)
+        else:
+            os.environ[pc.RANK_UNKNOWN_COPY_ENV] = old_env
+
+
+_ai6 = dict({"voc.killer": LIMIT6[0], "summary.problem": LIMIT6[1], "market.killer": LIMIT6[2], "diag.situation": LIMIT6[3]},
+            **{"voc.hook1.use": "리뷰가 말하는 장점을 광고 문구로 옮깁니다."})
+_txt6 = _json.dumps(_ai6, ensure_ascii=False)
+ok(all(_copy_mode(v, pc.rank_unknown_rules_only) for v in ("rules", " RULES ", "rule", "template", "off"))
+   and not any(_copy_mode(v, pc.rank_unknown_rules_only) for v in (None, "", "filter", "on", "true", "abc")),
+   "L2(6차): 스위치 값 — rules(· rule · template · off)만 「규칙 문장만」이고, 없거나 다른 값은 기본(거르기)이다")
+_cl6 = _CountClient(_txt6)
+_gen6 = _copy_mode("rules", lambda: pc.generate(f, client=_cl6))
+ok(_cl6.calls == 0 and _gen6["copy"] == c and _gen6["source"]["ai"] == [] and _gen6["source"]["template"] == sorted(c)
+   and any("규칙 문장만" in p for p in _gen6["aiProblems"]),
+   "L2(6차): 「규칙 문장만」으로 두면 순위를 못 잰 제안서는 AI 를 부르지 않고 규칙 문장 그대로 나간다(돌려 말하기가 샐 길이 없다)")
+_v6 = _copy_mode("rules", lambda: pc.validate(_ai6, f))
+ok(_v6[0] == {} and sorted(k for k, _ in _v6[1]) == sorted(_ai6) and all(why == "순위 미확인 — 규칙 문장만" for _, why in _v6[1]),
+   "L2(6차): 「규칙 문장만」이면 검사도 모든 칸을 버린다(AI 결과가 다른 길로 들어와도)")
+_cl6k = _CountClient(_json.dumps({"voc.killer": "리뷰가 말하는 장점을 광고 문구로 옮깁니다."}, ensure_ascii=False))
+_gen6k = _copy_mode("rules", lambda: pc.generate(fr, client=_cl6k))
+ok(_cl6k.calls == 1 and _gen6k["source"]["ai"] == ["voc.killer"],
+   "L2(6차): 「규칙 문장만」이어도 순위를 잰 제안서는 종전대로 AI 가 다듬는다")
+_cl6f = _CountClient(_txt6)
+_gen6f = _copy_mode(None, lambda: pc.generate(f, client=_cl6f))
+ok(_cl6f.calls == 1 and "voc.hook1.use" in _gen6f["source"]["ai"],
+   "L2(6차): 기본 설정(거르기)에서는 종전대로 AI 문장을 쓰고 거른다")
 ok(dict(pc.validate({"voc.killer": "고객이 우리 상품을 찾지 못하고 있습니다."}, f)[1]).get("voc.killer") == "순위 언급"
    and "voc.hook2.t" in pc.validate({"voc.hook2.t": "눈에 띄는 향, 찾지 못했던 맛"}, f)[0],
    "L2(3차): voc.killer 는 리뷰 인용 칸이 아니다 — 인용 예외는 voc.hook* 만")
@@ -449,75 +548,99 @@ it["htmlDetail"]["storeFans"] = None
 it["htmlDetail"]["reviewData"]["wishCount"] = 31
 ok(pf.build(it)["interest"] == {"storeFans": None, "wish": 31}, "하나만 읽혀도 낸다")
 
-# 상세 HTML 에서 읽기(표준 라이브러리 · 2026-12-14 운영 보관분 300건의 모양)
-ok(de.store_fans('<span class="a" style="b: c;">관심고객수 12,345</span><div class="N"><button>') == 12345, "관심고객수 — 같은 span 안")
-ok(de.store_fans("<span>관심고객수</span> <em>7</em>") == 7 and de.store_fans("<p>알림받기</p>") is None, "관심고객수 — 태그 사이 · 없으면 None")
-ok(de.store_fans("관심고객수 99,999,999,999") is None, "관심고객수 — 상식 밖 숫자는 버린다")
-ok(de.store_fans("관심고객수 1.2만") is None and de.store_fans("관심고객수 3천") is None and de.store_fans("관심고객수 999+") is None,
-   "관심고객수 — 어림값(1.2만 · 3천 · 999+)은 일부만 읽지 않고 미확인")
-ok(de.store_fans("관심고객수 1,2,3") is None and de.store_fans("관심고객수 12,34") is None and de.store_fans("관심고객수 12.5") is None,
-   "관심고객수 — 모르는 숫자 표기는 미확인")
-ok(de.store_fans("관심고객수 0</span>") == 0 and de.store_fans("관심고객수 12345명") == 12345 and de.store_fans("관심고객수 1,234,567.") == 1234567,
-   "관심고객수 — 0 · 쉼표 없는 수 · 「명」 · 문장 끝 마침표는 읽는다")
-# 독립 확인 2차 L5 — 숫자와 단위 사이에 태그 · 공백 기호 · 주석이 끼어도 어림값은 읽지 않는다
-ok(de.store_fans("관심고객수 <b>1</b>만") is None and de.store_fans("관심고객수 1&nbsp;만") is None,
-   "L5: 「<b>1</b>만」「1&nbsp;만」은 1 이 아니다")
-ok(de.store_fans("관심고객수 1<!-- -->만") is None and de.store_fans("관심고객수 1 <span>만</span>") is None
-   and de.store_fans("관심고객수 1&#160;천") is None and de.store_fans("관심고객수 1&#xA0;k") is None
-   and de.store_fans("관심고객수 1\u200b만") is None and de.store_fans("관심고객수 1&#47564;") is None
-   and de.store_fans("관심고객수 <em>999</em><sup>+</sup>") is None and de.store_fans("관심고객수 999&plus;") is None,
-   "L5: 주석 · 다른 태그 · 숫자 기호 · 안 보이는 글자 · 글자 기호로 붙은 단위도 어림값이다")
-ok(de.store_fans("<span>관심고객수</span><span>1</span><span>만</span>") is None
-   and de.store_fans("<dt>관심고객수</dt><dd><b>1</b>.2만</dd>") is None,
-   "L5: 라벨 · 숫자 · 단위가 나란한 칸에 나뉘어 있어도 어림값이다")
-ok(de.store_fans("관심고객수 <b>12</b>,345") is None and de.store_fans("관심고객수 <b>12</b><b>345</b>") is None
-   and de.store_fans("관심고객수 12 345") is None,
-   "L5: 숫자가 태그 · 공백 너머로 이어지면 읽지 않는다(전체를 읽지 못했다)")
-ok(de.store_fans('<span class="a">관심고객수 12,345</span><span>만족도 4.8</span>') == 12345
-   and de.store_fans('<span>관심고객수 12,345</span><span>1,234개 상품</span>') == 12345
-   and de.store_fans('<li><span>관심고객수</span><em>12,345</em></li><li>만족도</li>') == 12345
-   and de.store_fans("<p>관심고객수 12,345<br>만족도 4.8</p>") == 12345,
-   "L5: 다음 칸 · 다음 줄의 글자는 단위로 보지 않는다(읽을 수 있는 값을 미확인으로 만들지 않는다)")
-ok(de.store_fans("<p>관심고객수 123<br>4.8점</p>") == 123
-   and de.store_fans("<p>관심고객수 123<br>만원 이상 무료배송</p>") == 123
-   and de.store_fans("<p>관심고객수 123<hr>만</p>") == 123,
-   "L5: 줄을 가르는 태그 뒤는 다른 줄이다 — 그 줄이 숫자나 단위 글자로 시작해도 앞 숫자에 잇지 않는다")
-# 독립 확인 3차 L5 — 칸이 바뀐 뒤 **다음 항목의 낱말**이 단위 글자로 시작해도 단위가 아니다(정확한 값을 놓치지 않는다)
-ok(de.store_fans("<dl><dt>관심고객수</dt><dd>123</dd><dt>만족도</dt><dd>99%</dd></dl>") == 123
-   and de.store_fans("<table><tr><th>관심고객수</th><td>123</td></tr><tr><th>만족도</th><td>99%</td></tr></table>") == 123
-   and de.store_fans("<table><tr><td>관심고객수</td><td>123</td><td>만족도</td><td>99%</td></tr></table>") == 123
-   and de.store_fans("<dl><dt>관심고객수</dt><dd>3</dd><dt>천연 원료</dt></dl>") == 3
-   and de.store_fans("<dl><dt>관심고객수</dt><dd>5</dd><dt>KC인증</dt></dl>") == 5,
-   "L5(3차): 설명 목록 · 표로 나뉜 화면에서 다음 항목 「만족도」「천연」「KC」의 첫 글자를 단위로 읽지 않는다")
-ok(de.store_fans("<div>관심고객수</div><div>1</div><div>만</div>") is None
-   and de.store_fans("<div>관심고객수</div><div>1</div><div>만명</div>") is None
-   and de.store_fans("<dl><dt>관심고객수</dt><dd>1</dd><dd>만</dd></dl>") is None
-   and de.store_fans("<dl><dt>관심고객수</dt><dd>12</dd><dd>345</dd></dl>") is None
-   and de.store_fans("<span>관심고객수 1만족</span>") is None and de.store_fans("<span>관심고객수 123 만족도</span>") is None,
-   "L5(3차): 칸이 바뀌어도 단위만 따로 서 있으면 어림값 · 같은 칸 안에서는 종전처럼 미확인 쪽")
-# 독립 확인 4차 L5 — ① 라벨·숫자가 든 글자 태그 **바로 옆 글자 태그**의 단위는 같은 줄이다 ② 표의 다음 칸이 소수면 다른 값이다
-ok(de.store_fans("<div><span>관심고객수 1</span><span>만</span></div>") is None
-   and de.store_fans("<div><span>관심고객수 1</span> <b>만</b>명</div>") is None
-   and de.store_fans("<span>관심고객수 1</span><em>.2만</em>") is None
-   and de.store_fans("<span>관심고객수 12</span><span>345</span>") is None
-   and de.store_fans("<span>관심고객수 999</span><sup>+</sup>") is None
-   and de.store_fans("관심고객수 <b>1</b>만이 넘는 고객") is None and de.store_fans("관심고객수 <b>1</b>만원") is None
-   and de.store_fans('<a href="#">관심고객수 <b>1</b></a>만') is None and de.store_fans("<p>관심고객수 1</p>만") is None,
-   "L5(4차): 라벨·숫자가 든 글자 태그가 닫힌 바로 옆 글자 태그의 단위(만 · + · .2만)와 이어지는 숫자는 읽지 않는다")
-ok(de.store_fans("<table><tr><th>관심고객수</th><td>123</td><td>4.8점</td></tr></table>") == 123
-   and de.store_fans("<ul><li>관심고객수</li><li>123</li><li>4.8</li></ul>") == 123
-   and de.store_fans("<table><tr><th>관심고객수</th><td>12,345</td><td>456</td></tr></table>") == 12345
-   and de.store_fans("<table><tr><th>관심고객수</th><td>123</td><td>456</td></tr></table>") is None
-   and de.store_fans("관심고객수 <b>123</b><b>4.8</b>") is None,
-   "L5(4차): 칸이 바뀐 뒤의 소수(4.8점) · 쉼표로 끊어 쓴 수 뒤의 숫자는 다른 값이다 · 이어질 수 있는 숫자(123 | 456)는 미확인")
-ok(de.store_fans('<span>관심고객수 12,345</span><div class="N"><button>+ 알림받기</button></div>') == 12345
-   and de.store_fans("<span>관심고객수 123</span><button>+ 알림받기</button>") == 123
-   and de.store_fans('<div><span>관심고객수 123</span></div><div>만 19세 이상 구매</div>') == 123
-   and de.store_fans("관심고객수 <b>123</b>만족도 99%") == 123,
-   "L5(4차): 상자를 벗어나 칸 · 단추를 만나면 그 뒤는 다른 항목이다(실제 화면 모양 `…</span><div><button>+`을 지킨다)")
-ok(de.store_fans("관심고객수&nbsp;12,345</span>") == 12345 and de.store_fans("관심고객수 <!-- -->12,345<!-- -->명</span>") == 12345
-   and de.store_fans("관심고객수 <b>12,345</b> 명") == 12345,
-   "L5: 공백 기호 · 주석이 끼어도 정확한 수는 읽는다")
+# 상세 HTML 에서 읽기(표준 라이브러리 · 2026-12-15 운영 보관분 300건의 자리)
+# 관심고객수 — **운영에서 확인한 자리 하나만** 읽는다(독립 확인 5차 L5). 그 밖은 모두 None 이다(틀린 값보다 빈 값).
+#   읽는 자리: <div|li><span>관심고객수 12,345</span><div><button>(그림)<span>도움말</span></button> · 조상은 html·body·div·ul·li 뿐.
+_ZW = chr(0x200b)
+_ICON = '<svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="9"></circle><path d="M9 9h2v5H9z"></path><rect x="9" y="6" width="2" height="2"></rect></svg>'
+
+
+def _btn(inner='<span class="blind">도움말</span>', icon=_ICON):
+    return '<div class="N"><button type="button">' + icon + inner + "</button></div>"
+
+
+_BTN = _btn()
+
+
+def _spot(text, parent="div", holder="span", after=_BTN, page="<html><head><title>t</title></head><body><div>%s</div></body></html>"):
+    """운영 자리에 글 하나를 넣은 화면 — 한 군데만 바꿔 그 보호가 막는지 본다."""
+    return page % ('<%s class="a"><%s class="b" style="c: d;">%s</%s>%s</%s>' % (parent, holder, text, holder, after, parent))
+
+
+def _fans(h):
+    return de.store_fans(h)
+
+
+_FANS_READ = [
+    (_spot("관심고객수 12,345"), 12345),                                             # 운영 자리 1 — div 의 첫 글(299건)
+    ("<html><body><div><ul>%s</ul></div></body></html>" % _spot("관심고객수 12,345", parent="li", page="%s"), 12345),   # 운영 자리 2 — li 의 첫 글(272건)
+    (_spot("관심고객수 <!-- -->12,345"), 12345),                                     # 글이 주석으로 갈린 것(27건)
+    (_spot("관심고객수&nbsp;12,345"), 12345), (_spot("관심고객수 12345"), 12345), (_spot("관심고객수 0"), 0),
+    (_spot("관심고객수 1,234,567"), 1234567), (_spot("관심고객수 1,234명"), 1234), (_spot("관심고객수 <!-- -->1,234<!-- -->명"), 1234),
+    (_spot("\n  관심고객수\n  7\n"), 7), (_spot("관심고객수 7").upper(), 7),
+    (_spot("관심고객수 7", after=_btn("<span>도움말</span>", icon="")), 7), (_spot("관심고객수 7", after=_btn("도움말", icon="")), 7),
+    (_spot("관심고객수 7", after="\n <div>\n  <button>\n   <span> 도움말 </span></button></div>"), 7),
+    (_spot("관심고객수 5") + _spot("관심고객수 5", parent="li", page="<ul>%s</ul>"), 5),                             # 두 번 나오고 값이 같다
+    ('<html><body><img src="a.png"><br><input type="hidden" value="1"><div><span>관심고객수 7</span>' + _BTN + "</div></body></html>", 7),   # 빈 태그는 조상이 아니다
+    ('<div data-x="a>b" title="관심고객수 9"><span data-y=\'<b>\'>관심고객수 7</span>' + _BTN + "</div>", 7),                              # 속성 값은 글이 아니다
+    ("<script>var t='<div><span>관심고객수 9</span>" + _BTN.replace("'", '"') + "</div>';</script>" + _spot("관심고객수 7"), 7),               # 스크립트 속 글자는 글이 아니다
+]
+ok(all(_fans(h) == v for h, v in _FANS_READ),
+   "L5: 운영에서 확인한 자리는 읽는다: %s" % [(h[:90], _fans(h)) for h, v in _FANS_READ if _fans(h) != v])
+ok(_fans("<p>알림받기</p>") is None and _fans("") is None and _fans(None) is None and _fans("관심고객수") is None, "관심고객수 — 없으면 None")
+ok(_fans(_spot("관심고객수 50,000,000")) == 50000000 and _fans(_spot("관심고객수 50,000,001")) is None
+   and _fans(_spot("관심고객수 99,999,999,999")) is None, "관심고객수 — 상식 밖 숫자는 버린다")
+_FANS_APPROX = ["관심고객수 1.2만", "관심고객수 3천", "관심고객수 999+", "관심고객수 1만", "관심고객수 12k", "관심고객수 약 1,234",
+                "관심고객수 1,2,3", "관심고객수 12,34", "관심고객수 12.5", "관심고객수 1,234,567.", "관심고객수 1,234,", "관심고객수 12 345",
+                "관심고객수 1&nbsp;만", "관심고객수 1<!-- -->만", "관심고객수 1&#160;천", "관심고객수 1&#xA0;k", "관심고객수 1" + _ZW + "만",
+                "관심고객수 1&#47564;", "관심고객수 999&plus;", "관심고객수 1만족", "관심고객수 123 만족도", "관심고객수 1만이 넘는 고객",
+                "관심고객수 007", "관심고객수 0,123", "관심고객수 １２", "관심고객수 -5", "관심고객수" + _ZW + " 12", "관심고객수 12명 돌파",
+                "목표 관심고객수 10,000", "스토어 관심고객수 10,000", "관심고객수", "관심고객수 명", "관심고객 12", "관심고객수: 12"]
+ok(all(_fans(_spot(x)) is None for x in _FANS_APPROX),
+   "L5: 그 자리의 글이 「관심고객수 + 온전한 정수」가 아니면 읽지 않는다(어림값 · 단위 · 앞뒤 글 · 0 으로 시작 · 안 보이는 글자): %s"
+   % [x for x in _FANS_APPROX if _fans(_spot(x)) is not None])
+_FANS_SPLIT = ["관심고객수 <b>1,234,</b>567",                                        # 독립 확인 5차 — 1,234 로 읽던 것
+               "관심고객수 <b>1</b>만", "관심고객수 <b>12</b>,345", "관심고객수 <b>12</b><b>345</b>", "관심고객수 <em>999</em><sup>+</sup>",
+               "관심고객수 <b>12,345</b> 명", "관심고객수 <b>123</b>", "<b>관심고객수</b> 123", "<b>관심고객수 123</b>", "관심고객수 123<b>만</b>",
+               "관심고객수 123<br>", "관심고객수 12<wbr>345", "관심고객수 1<b>" + _BTN + "</b>"]
+ok(all(_fans(_spot(x)) is None for x in _FANS_SPLIT),
+   "L5: span 안에 글 말고 태그가 있으면 읽지 않는다(숫자가 태그로 나뉜 것 · 뒤에 글자 태그가 붙은 것): %s" % [x for x in _FANS_SPLIT if _fans(_spot(x)) is not None])
+_FANS_RUNON = ["<span>만</span>" + _BTN,                                             # 독립 확인 4차 — 화면에는 「1만」
+               "만" + _BTN, " <b>만</b>명" + _BTN, "<em>.2만</em>" + _BTN, "<span>345</span>" + _BTN, "<sup>+</sup>" + _BTN, "345" + _BTN,
+               "<br>" + _BTN, "<a href='#'>더보기</a>" + _BTN, "<x-badge>만</x-badge>" + _BTN, "</div><div>" + _BTN.replace("<div", "<p").replace("</div>", "</p>"),
+               "",                                                                    # 단추가 없다
+               "<span>+ 알림받기</span>", "<button>+ 알림받기</button>",                 # 독립 확인 5차 — 운영에 없는 모양이라 읽지 않는다(선언한 것)
+               "<div>만</div>", "<div>도움말</div>", "<button>도움말</button>", "<span><button>도움말</button></span>", "<p><button>도움말</button></p>",
+               "<div><span>도움말</span></div>", "<div><a>도움말</a></div>", "<div><div><button>도움말</button></div></div>",
+               _btn("만"), _btn("만 도움말"), _btn("345"), _btn("도움말 2천"), _btn("<b>2천</b>도움말"), _btn("알림받기"), _btn("+ 알림받기"),   # 단추 안의 첫 글이 「도움말」이 아니다
+               _btn("공유하기"), _btn(""), "<div><button></button></div>도움말", "<div><button></button><span>도움말</span></div>",
+               _btn("<script>도움말</script>만"), _btn("<template>도움말</template>"), _btn("<span>도움</span><span>말</span>")]
+ok(all(_fans(_spot("관심고객수 1", after=x)) is None for x in _FANS_RUNON),
+   "L5: 글 다음에 바로 div · button 이 열리고 그 단추 안의 첫 글이 「도움말」이 아니면 읽지 않는다: %s"
+   % [x[:60] for x in _FANS_RUNON if _fans(_spot("관심고객수 1", after=x)) is not None])
+_FANS_ELSEWHERE = [_spot("관심고객수 7", holder=h) for h in ("p", "div", "b", "a", "em", "strong", "td", "dd", "li", "del", "s", "label", "option")] + [
+    _spot("관심고객수 7", parent=p_) for p_ in ("p", "td", "span", "a", "section", "dd", "ul", "b", "del", "form", "label", "button")] + [
+    "<%s>%s</%s>" % (w, _spot("관심고객수 7", page="%s"), w) for w in ("del", "s", "a", "table", "section", "form", "template", "select", "noscript",
+                                                                       "textarea", "p", "span", "svg", "details", "dialog", "x-card")] + [
+    "<del/>" + _spot("관심고객수 7", page="%s"),                                      # 「/>」는 닫는 표시가 아니다 — del 이 열린 채다
+    "<table><tr><td>" + _spot("관심고객수 7", page="%s") + "</td></tr></table>",
+    "<div><b>전일</b><span>관심고객수 7</span>" + _BTN + "</div>", "<div>누적 <span>관심고객수 7</span>" + _BTN + "</div>",   # 그 칸의 첫 글이 아니다
+    "<div><img src='a.png'><span>관심고객수 7</span>" + _BTN + "</div>", "<div><span>증감</span><span>관심고객수 7</span>" + _BTN + "</div>",
+    "<div><span>관심고객수</span> <em>7</em>" + _BTN + "</div>", "<dl><dt>관심고객수</dt><dd>123</dd></dl>" + _BTN,          # 라벨과 숫자가 다른 태그
+    "<table><tr><th>관심고객수</th><td>123</td></tr></table>", "<ul><li>관심고객수</li><li>123</li></ul>",
+    '<img alt="<div><span>관심고객수 7</span>' + _BTN.replace('"', "'") + '</div>">',                                       # 속성 값 속
+    "<!-- " + _spot("관심고객수 7", page="%s") + " -->", "<![CDATA[" + _spot("관심고객수 7", page="%s") + "]]>",
+    "<script>" + _spot("관심고객수 7", page="%s") + "</script>", "<style>" + _spot("관심고객수 7", page="%s") + "</style>",
+    '{"t":"<div><span>관심고객수 12,345<\\/span><div><button><span>도움말<\\/span><\\/button><\\/div><\\/div>"}',
+    "관심고객수 12,345</span>" + _BTN, "<span>관심고객수 7</span>" + _BTN, "<div><span>관심고객수 7</span></div>",
+    _spot("관심고객수 5") + _spot("관심고객수 6"),                                    # 값이 서로 다르다
+    _spot("관심고객수 5") + _spot("관심고객수 6", parent="li", page="<ul>%s</ul>"),
+]
+ok(all(_fans(h) is None for h in _FANS_ELSEWHERE),
+   "L5: 다른 태그 · 다른 칸 · 다른 조상 · 속성/주석/스크립트 속 · 값이 서로 다른 것은 읽지 않는다: %s" % [h[:100] for h in _FANS_ELSEWHERE if _fans(h) is not None])
+ok(_fans("<div><span/>관심고객수 7</span>" + _BTN + "</div>") == 7, "L5: 「<span/>」는 브라우저처럼 열린 span 으로 본다")
+ok(_fans("x" * (de.MAX_HTML_CHARS + 1) + _spot("관심고객수 7")) is None and _fans("<p>" + "가" * 300000 + "</p>" + _spot("관심고객수 7")) == 7,
+   "L5: 너무 큰 HTML 은 읽지 않는다")
 ok(de.product_name('<meta property="og:title" content="[예시] 한우 곰탕 500g &amp; 3팩 : 예시상점">') == "[예시] 한우 곰탕 500g & 3팩", "상품명 — og:title 앞부분")
 ok(de.product_name('<meta content="곰탕 : 예시상점" property="og:title">') == "곰탕", "상품명 — 속성 순서가 바뀌어도")
 ok(de.product_name('<meta property="og:title" content="예시상점">') == "" and de.product_name("") == "", "상품명 — 구분이 없으면 쓰지 않는다")
@@ -602,7 +725,8 @@ ok(pf.build(sn)["seo"]["suggestions"] == ["200위 내 미노출 — 키워드 �
    "SEO: 찾아봤는데 없는 것(미노출)은 그대로 말한다")
 old_seo = bundle()
 old_seo["screen"]["seo"] = {"scores": {"total": 31}, "suggestions": [{"text": "상품명이 너무 짧습니다. 핵심 키워드와 속성을 추가하세요."}]}
-ok(pf.build(old_seo)["seo"]["suggestions"] == ["상품명이 너무 짧습니다. 핵심 키워드와 속성을 추가하세요."], "SEO: 진단 상세가 없는 옛 자료는 문장을 그대로 둔다")
+ok(pf.build(old_seo)["seo"]["suggestions"] == [] and "상품명" not in (pf.build(old_seo)["seo"].get("partial") or []),
+   "SEO: 진단 상세(상품명 글자 수)가 없으면 「짧습니다」를 싣지 않는다(근거가 없다) · 「상품명 없이 계산」 표시는 붙이지 않는다")
 old_m = with_market()
 old_m["screen"]["seo"] = {"scores": {"total": 41}, "suggestions": ["200위 내 미노출 — 키워드 재설정 또는 상품명 최적화가 필요합니다."]}
 ok(pf.build(old_m)["seo"] == {"score": 41, "label": "보통", "suggestions": ["200위 내 미노출 — 키워드 재설정 또는 상품명 최적화가 필요합니다."]},
@@ -615,13 +739,29 @@ old_u["screen"]["seo"] = {"scores": {"total": 41}, "suggestions": ["200위 내 �
 ok(pf.build(old_u)["seo"] == {"score": 41, "label": "보통", "suggestions": [], "partial": ["순위"]},
    "SEO: 순위를 못 쟀으면 진단 상세가 없어도 「미노출」 문장은 싣지 않는다(안 잰 것을 없다고 하지 않는다)")
 
-# ── 독립 확인 2차 L6 — SEO 「미노출」 문장은 제안서가 쓰는 순위와 맞을 때만 싣는다 ──
-MISS200 = "200위 내 미노출 — 키워드 재설정 또는 상품명 최적화가 필요합니다."
+# ── L6 — SEO 조언은 **서버가 만드는 열 가지 문장만** 싣는다(독립 확인 5차 · 글을 읽어 뜻을 가리지 않는다) ──
+MISS200 = pf.SEO_RANK_MISS_ADVICE
+SHORT = pf.SEO_SHORT_NAME_ADVICE
+REVIEW = "리뷰 수가 부족합니다. 구매 후기 이벤트나 포토리뷰 유도를 추천합니다."
+KW = f["main"]["keyword"]
+KWADV = "상품명에 '%s' 키워드를 포함시키세요." % KW
+PRICE = "경쟁 상품 대비 가격이 35% 높습니다. 가격 조정을 검토하세요."
+
+
+def _seo_at(sugs, rank=None, depth=None, unknown=False, title_length=20):
+    """순위 상태를 정해 SEO 조언을 넣은 제안서 값 — rank=12(노출) · depth=N(N위까지 찾아본 미노출) · unknown=True(순위 미확인)."""
+    b = bundle() if unknown else (with_market(rank=rank) if rank else with_market())
+    if not unknown and not rank:
+        b["advertiser"]["ranking"] = {"current_rank": None, "page_number": None, "total_searched": depth}
+    b["screen"]["seo"] = {"scores": {"total": 41, "detail": {"title_length": title_length}}, "suggestions": list(sugs)}
+    return pf.build(b)
+
+
 l6 = with_market(rank=12)
-l6["screen"]["seo"] = {"scores": {"total": 41}, "suggestions": [MISS200, "리뷰를 더 모으면 좋습니다."]}
+l6["screen"]["seo"] = {"scores": {"total": 41}, "suggestions": [MISS200, REVIEW]}
 f6 = pf.build(l6)
 ok(f6["rank"]["status"] == "노출" and f6["rank"]["rank"] == 12, "L6 준비: 제안서 순위는 노출 12위")
-ok(f6["seo"]["suggestions"] == ["리뷰를 더 모으면 좋습니다."] and f6["seo"].get("partial") == ["순위"],
+ok(f6["seo"]["suggestions"] == [REVIEW] and f6["seo"].get("partial") == ["순위"],
    "L6: 순위가 12위인데 SEO 문장이 「200위 내 미노출」이면 싣지 않고, 점수가 순위 없이 계산됐다고 알린다: %s" % f6["seo"])
 ok("미노출" not in json.dumps(f6["seo"], ensure_ascii=False) and not any("미노출" in v for v in pc.template(f6).values() if isinstance(v, str)),
    "L6: 순위가 잡힌 제안서 어디에도 「미노출」이 남지 않는다")
@@ -629,81 +769,85 @@ l6d = with_market(rank=12)
 l6d["screen"]["seo"] = {"scores": {"total": 62, "detail": {"title_length": 31, "current_rank": 12}}, "suggestions": [MISS200]}
 ok(pf.build(l6d)["seo"] == {"score": 62, "label": "보통", "suggestions": [], "partial": ["순위"]},
    "L6: 진단 상세가 있어도 순위와 어긋난 「미노출」 문장은 싣지 않는다")
-l6s = with_market()
-l6s["advertiser"]["ranking"] = {"current_rank": None, "page_number": None, "total_searched": 80}
-l6s["screen"]["seo"] = {"scores": {"total": 41, "detail": {"title_length": 20}}, "suggestions": [MISS200, "검색 결과 미노출 — 상품명을 다듬어 주세요."]}
-f6s = pf.build(l6s)
+f6s = _seo_at([MISS200, REVIEW], depth=80)
 ok(f6s["rank"] == {"status": "미노출", "rank": None, "page": None, "searched": 80}, "L6 준비: 80위까지만 찾아본 미노출")
-ok(f6s["seo"]["suggestions"] == ["검색 결과 미노출 — 상품명을 다듬어 주세요."] and "partial" not in f6s["seo"],
-   "L6: 80위까지만 봤으면 「200위 내 미노출」은 싣지 않는다(본 것보다 넓게 말하지 않는다) · 깊이를 말하지 않는 문장은 그대로: %s" % f6s["seo"])
+ok(f6s["seo"]["suggestions"] == [REVIEW] and "partial" not in f6s["seo"],
+   "L6: 80위까지만 봤으면 「200위 내 미노출」은 싣지 않는다(본 것보다 넓게 말하지 않는다): %s" % f6s["seo"])
+ok(_seo_at([MISS200], depth=5)["seo"]["suggestions"] == [] and _seo_at([MISS200], depth=199)["seo"]["suggestions"] == []
+   and _seo_at([MISS200], depth=None)["seo"]["suggestions"] == [],
+   "L6: 찾아본 깊이가 200위에 못 미치거나 깊이를 모르면 싣지 않는다(5 · 199 · 모름)")
 l6k = with_market()
 l6k["advertiser"]["ranking"] = {"current_rank": None, "page_number": None, "total_searched": 80, "searched_depth": 200}
 l6k["screen"]["seo"] = {"scores": {"total": 41, "detail": {"title_length": 20}}, "suggestions": [MISS200]}
-ok(pf.build(l6k)["seo"]["suggestions"] == [MISS200], "L6: 200위까지 찾아봤으면 「200위 내 미노출」은 그대로 싣는다")
-ok(pf._seo(l6["screen"]) == {"score": 41, "label": "보통", "suggestions": [MISS200, "리뷰를 더 모으면 좋습니다."]},
-   "L6: 순위 사실값 없이 부르는 옛 호출은 종전 그대로")
-# 독립 확인 3차 L6 — 깊이 표기가 달라도 같은 검사를 받는다(쉼표 든 숫자 · ○위권 · 천 · 페이지 · TOP)
-WIDE = ["1,000위 내 미노출 — 상품명 점검", "상위 200위권 미노출 — 상품명 점검", "1천위 이내 미노출 — 상품명 점검", "5페이지 내 미노출 — 상품명 점검",
-        "TOP 200 미노출 — 상품명 점검", "200등 안에 노출되지 않습니다 — 상품명 점검", "상위 200위 순위권 밖 — 상품명 점검"]
-NARROW = ["80위 내 미노출 — 상품명 점검", "1페이지 미노출 — 상품명 점검", "2페이지 내 미노출 — 상품명 점검", "검색 결과 미노출 — 상품명을 다듬어 주세요."]
-l6w = with_market()
-l6w["advertiser"]["ranking"] = {"current_rank": None, "page_number": None, "total_searched": 80}
-l6w["screen"]["seo"] = {"scores": {"total": 41, "detail": {"title_length": 20}}, "suggestions": WIDE + NARROW}
-got6 = pf._seo(l6w["screen"], rank=pf.build(l6w)["rank"])["suggestions"]
-ok(not [x for x in WIDE if x in got6], "L6(3차): 80위까지만 봤으면 그보다 넓게 말하는 문장은 표기가 달라도 싣지 않는다: %s" % [x for x in WIDE if x in got6])
-ok(pf.build(l6w)["seo"]["suggestions"] == NARROW[:4], "L6(3차): 본 범위 안(80위 · 1페이지 · 2페이지)과 깊이를 말하지 않는 문장은 그대로: %s" % pf.build(l6w)["seo"]["suggestions"])
-ok(pf._seo_depth_claims("1,000위 내 미노출") == [1000] and pf._seo_depth_claims("상위 200위권") == [200] and pf._seo_depth_claims("2천 위") == [2000]
-   and pf._seo_depth_claims("5페이지 내") == [200] and pf._seo_depth_claims("TOP 200") == [200] and pf._seo_depth_claims("상품명 50자 이내") == [],
-   "L6(3차): 깊이 표기를 통째로 읽는다(쉼표 · 천 · 페이지 · TOP) · 글자 수는 깊이가 아니다")
-l6c = with_market()
-l6c["advertiser"]["ranking"] = dict(l6["advertiser"]["ranking"])
-l6c["screen"]["seo"] = {"scores": {"total": 41}, "suggestions": WIDE}
-ok(pf.build(l6c)["rank"]["status"] == "노출" and pf.build(l6c)["seo"]["suggestions"] == [] and pf.build(l6c)["seo"].get("partial") == ["순위"],
-   "L6(3차): 순위가 잡힌 제안서에는 어느 표기의 「없었다」 문장도 싣지 않는다: %s" % pf.build(l6c)["seo"])
-l6d5 = with_market()
-l6d5["screen"]["seo"] = {"scores": {"total": 41, "detail": {"title_length": 20}}, "suggestions": WIDE}
-ok(pf.build(l6d5)["rank"]["searched"] == 500 and pf.build(l6d5)["seo"]["suggestions"] == [x for x in WIDE if "1,000" not in x and "1천" not in x][:4],
-   "L6(3차): 500위까지 봤으면 200위 범위 문장은 싣고 1,000위 범위 문장은 싣지 않는다: %s" % pf.build(l6d5)["seo"]["suggestions"])
+ok(pf.build(l6k)["seo"]["suggestions"] == [MISS200] and _seo_at([MISS200], depth=500)["seo"]["suggestions"] == [MISS200]
+   and "partial" not in _seo_at([MISS200], depth=500)["seo"],
+   "L6: 200위 이상 찾아본 미노출이면 「200위 내 미노출」은 그대로 싣는다")
+ok(_seo_at([MISS200, REVIEW], unknown=True)["rank"]["status"] == "미확인"
+   and _seo_at([MISS200, REVIEW], unknown=True)["seo"]["suggestions"] == [REVIEW] and _seo_at([MISS200, REVIEW], unknown=True)["seo"].get("partial") == ["순위"],
+   "L6: 순위 미확인이면 「200위 내 미노출」은 싣지 않고 순위 없이 계산됐다고 알린다")
+ok(pf._seo(l6["screen"]) == {"score": 41, "label": "보통", "suggestions": [REVIEW], "partial": ["순위"]}
+   and pf._seo(l6["screen"], rank={"status": "미노출", "searched": 200})["suggestions"] == [MISS200, REVIEW]
+   and pf._seo(l6["screen"], rank={"status": "이상한 값", "searched": 500})["suggestions"] == [REVIEW],
+   "L6(6차): 순위 사실값을 안 줬거나 모르는 상태면 「200위 내 미노출」을 싣지 않는다(모르면 싣지 않는다)")
 
-# 독립 확인 4차 L6 — 순위·노출을 말하는 SEO 문장은 **기본이 「싣지 않음」**이다(말꼴 목록으로 가르지 않는다)
-def _seo_at(sugs, rank=None, depth=None):
-    b = with_market(rank=rank) if rank else with_market()
-    if not rank:
-        b["advertiser"]["ranking"] = {"current_rank": None, "page_number": None, "total_searched": depth}
-    b["screen"]["seo"] = {"scores": {"total": 41, "detail": {"title_length": 20}}, "suggestions": list(sugs)}
-    return pf.build(b)
-
-
-BRAND = "상품명에서 브랜드를 찾을 수 없습니다."
-f6_5 = _seo_at(["첫 페이지 미노출 — 상품명 점검", "첫 화면 미노출 — 상품명 점검", "두 번째 페이지 미노출 — 상품명 점검",
-                "이백위 내 미노출 — 상품명 점검", "1페이지 미노출 — 상품명 점검", BRAND], depth=5)
-ok(f6_5["rank"] == {"status": "미노출", "rank": None, "page": None, "searched": 5} and f6_5["seo"]["suggestions"] == [BRAND],
-   "L6(4차): 5위까지만 봤으면 「첫 페이지 미노출」도 싣지 않는다 · 숫자로 못 읽는 범위(두 번째 페이지 · 이백위)도 싣지 않는다: %s" % f6_5["seo"])
-f6_80 = _seo_at(["첫 페이지 미노출 — 상품명 점검", "두 번째 페이지 미노출 — 상품명 점검", "상위권 미노출 — 상품명 점검"], depth=80)
-ok(f6_80["seo"]["suggestions"] == ["첫 페이지 미노출 — 상품명 점검", "상위권 미노출 — 상품명 점검"],
-   "L6(4차): 80위까지 봤으면 「첫 페이지 미노출」(40위)은 싣는다 · 못 읽는 범위는 여전히 싣지 않는다: %s" % f6_80["seo"]["suggestions"])
-f6_12 = _seo_at([BRAND, "리뷰 수가 부족합니다. 구매 후기 이벤트나 포토리뷰 유도를 추천합니다."], rank=12)
-ok(f6_12["seo"]["suggestions"] == [BRAND, "리뷰 수가 부족합니다. 구매 후기 이벤트나 포토리뷰 유도를 추천합니다."] and "partial" not in f6_12["seo"],
-   "L6(4차): 순위와 무관한 조언(「브랜드를 찾을 수 없습니다」)은 순위가 잡힌 제안서에서도 그대로 · 주의 표시도 안 붙는다: %s" % f6_12["seo"])
-f6_12b = _seo_at(["200위 안에 나오지 않습니다.", "검색해도 상품이 나오지 않습니다.", "네이버 쇼핑에서 찾을 수 없습니다.", BRAND], rank=12)
-ok(f6_12b["seo"]["suggestions"] == [BRAND] and f6_12b["seo"].get("partial") == ["순위"],
-   "L6(4차): 12위인데 「200위 안에 나오지 않습니다」 — 말꼴이 달라도 싣지 않고 순위 주의를 붙인다: %s" % f6_12b["seo"])
-f6_500 = _seo_at(["200위 안에 나오지 않습니다.", "상위 노출에 문제가 보이지 않습니다.", "현재 12위입니다.", MISS200], depth=500)
-ok(f6_500["seo"]["suggestions"] == [MISS200] and "partial" not in f6_500["seo"],
-   "L6(4차): 미노출 제안서 — 「없었다」는 뜻을 확인하지 못한 문장 · 반대 뜻 문장은 싣지 않는다(확인되는 문장만): %s" % f6_500["seo"])
-GENERAL = list(pf.SEO_GENERAL_ADVICE) + ["상품명에 '상위노출' 키워드를 포함시키세요.", pf.SEO_GENERAL_ADVICE[0].rstrip(".")]
-f6_unknown = bundle()
-f6_unknown["screen"]["seo"] = {"scores": {"total": 41, "detail": {"title_length": 20}}, "suggestions": GENERAL + [MISS200]}
-ok(pf.build(f6_unknown)["rank"]["status"] == "미확인" and pf.build(f6_unknown)["seo"]["suggestions"] == GENERAL
-   and _seo_at(GENERAL, rank=12)["seo"]["suggestions"] == GENERAL and "partial" not in _seo_at(GENERAL, rank=12)["seo"]
-   and _seo_at(GENERAL, depth=80)["seo"]["suggestions"] == GENERAL,
-   "L6(4차): 서버가 만드는 일반 조언(검색 노출에 유리 · 노출 순위가 개선 · 키워드를 포함)은 순위 상태와 상관없이 그대로 싣는다")
+# 서버가 만드는 문장은 순위 상태와 상관없이 그대로 — 「검색 노출에 유리」·「노출 순위가 개선」은 일반 조언이고, 키워드 문장은 이 분석의 키워드로 견준다.
+PLAIN = list(pf.SEO_ADVICE) + [KWADV, PRICE]
+STATES = [dict(unknown=True), dict(rank=12), dict(depth=80), dict(depth=200)]
+_kept = lambda sugs, **st: [x for x in sugs if x in sum((_seo_at([x], **st)["seo"]["suggestions"] for _ in (0,)), [])]
+ok(all(_seo_at([x], **st)["seo"]["suggestions"] == [x] for x in PLAIN for st in STATES),
+   "L6(5차): 그대로 싣는 문장 8가지 × 순위 상태 4가지 — 모두 실린다: %s"
+   % [(x, st) for x in PLAIN for st in STATES if _seo_at([x], **st)["seo"]["suggestions"] != [x]])
+ok(all("partial" not in _seo_at([x], rank=12)["seo"] and "partial" not in _seo_at([x], depth=80)["seo"] for x in PLAIN),
+   "L6(5차): 그대로 싣는 문장 때문에 「순위 없이 계산」 표시가 붙지 않는다")
+ok(all(_seo_at([SHORT], title_length=n_, **st)["seo"]["suggestions"] == [SHORT] for st in STATES for n_ in (1, 9, 14))
+   and all(_seo_at([SHORT, REVIEW], rank=12, title_length=n_)["seo"]["suggestions"] == [REVIEW] for n_ in (0, 15, 20, 61, None, "짧음", -3))
+   and _seo_at([SHORT, REVIEW], rank=12, title_length=0)["seo"].get("partial") == ["상품명"]
+   and "partial" not in _seo_at([SHORT, REVIEW], rank=12, title_length=20)["seo"],
+   "L6(6차): 「상품명이 너무 짧습니다」는 진단이 본 상품명이 1~14자일 때만 싣는다(서버가 그 문장을 만드는 조건 그대로)")
+QUOTED = "합성'노출계"
+bq = with_market(rank=12)
+bq["keyword"] = QUOTED
+bq["screen"]["seo"] = {"scores": {"total": 41, "detail": {"title_length": 20}},
+                       "suggestions": ["상품명에 '%s' 키워드를 포함시키세요." % QUOTED, KWADV, "상품명에 '다른말' 키워드를 포함시키세요."]}
+fq = pf.build(bq)
+ok(fq["main"]["keyword"] == QUOTED and fq["seo"]["suggestions"] == ["상품명에 '%s' 키워드를 포함시키세요." % QUOTED] and "partial" not in fq["seo"],
+   "L6(5차): 키워드 문장은 이 분석의 키워드일 때만 싣는다 — 키워드에 따옴표·「노출」이 들어 있어도 실리고, 다른 키워드의 문장은 싣지 않는다: %s" % fq["seo"])
+ok(pf._seo_advice_kind(" 상품명에  '%s'  키워드를 포함시키세요. " % KW.upper(), KW) == "plain" and pf._seo_advice_kind(KWADV) is None
+   and pf._seo_advice_kind(KWADV, "") is None and pf._seo_advice_kind("상품명에 '' 키워드를 포함시키세요.", "") is None,
+   "L6(5차): 견줄 때 공백 · 대소문자만 무시한다 · 키워드를 모르면 키워드 문장을 알아보지 못한다")
+ok(pf._seo_advice_kind("경쟁 상품 대비 가격이 20% 높습니다. 가격 조정을 검토하세요.") == "plain"
+   and pf._seo_advice_kind("경쟁 상품 대비 가격이 많이 높습니다. 가격 조정을 검토하세요.") is None
+   and pf._seo_advice_kind("경쟁 상품 대비 가격이 35% 높습니다. 가격 조정을 검토하세요. 현재 3위입니다.") is None,
+   "L6(5차): 가격 문장은 숫자만 바뀐다(뒤에 글이 붙으면 서버 문장이 아니다)")
+# 서버가 만들지 않는 문장은 뜻이 무엇이든 싣지 않는다 — 순위를 말하든 · 뜻을 뒤집든 · 순위와 상관없든. 「순위 없이 계산」 표시도 붙이지 않는다.
+OTHER = ["40위 내 미노출이 아닙니다. 상품명을 점검하세요.",                    # 독립 확인 5차 — 「미노출」 뒤에 뜻을 뒤집는 말
+         "구매 페이지에 상품명과 교환 기한을 안내하세요.",                       # 독립 확인 5차 — 순위 얘기가 아닌 조언(서버 문장이 아니다)
+         "상품명에서 브랜드를 찾을 수 없습니다.", "200위 안에 나오지 않습니다.", "검색해도 상품이 나오지 않습니다.", "현재 12위입니다.",
+         "첫 페이지 미노출 — 상품명 점검", "1,000위 내 미노출 — 상품명 점검", "상위 200위권 미노출 — 상품명 점검", "TOP 200 미노출 — 상품명 점검",
+         "검색 결과 미노출 — 상품명을 다듬어 주세요.", "리뷰를 더 모으면 좋습니다.",
+         MISS200 + " 지금은 1위입니다.", MISS200.replace("200위", "100위"), MISS200.rstrip("."), REVIEW.rstrip("."), REVIEW + "!",
+         "특수문자 사용을 줄이면 검색 노출에 유리합니다. 현재 검색 결과 맨 위에 있습니다."]
+ok(all(_seo_at([x, REVIEW], **st)["seo"]["suggestions"] == [REVIEW] and "partial" not in _seo_at([x, REVIEW], **st)["seo"]
+       for x in OTHER for st in STATES[1:]),
+   "L6(5차): 서버가 만들지 않는 문장은 싣지 않고 표시도 붙이지 않는다(노출 · 미노출 80 · 미노출 200): %s"
+   % [(x, st) for x in OTHER for st in STATES[1:] if _seo_at([x, REVIEW], **st)["seo"]["suggestions"] != [REVIEW] or "partial" in _seo_at([x, REVIEW], **st)["seo"]])
+ok(all(_seo_at([x, REVIEW], unknown=True)["seo"]["suggestions"] == [REVIEW] for x in OTHER),
+   "L6(5차): 순위 미확인 제안서에도 서버가 만들지 않는 문장은 싣지 않는다")
+ok(_seo_at(list(pf.SEO_ADVICE), rank=12)["seo"]["suggestions"] == list(pf.SEO_ADVICE)[:4]
+   and _seo_at([{"text": REVIEW}, {"text": "모르는 문장"}, None, "", 7], rank=12)["seo"]["suggestions"] == [REVIEW],
+   "L6(5차): 네 줄까지 · 옛 모양({'text': …})도 같은 규칙 · 빈 값은 건너뛴다")
+# 서버 문장과 이 목록이 어긋나면 배포 전에 여기서 알린다 — main.py 의 「개선 제안」 구간을 읽어 견준다.
 _main_src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "main.py"), encoding="utf-8").read()
-ok(all(x in _main_src for x in pf.SEO_GENERAL_ADVICE) and "200위 내 미노출 — 키워드 재설정 또는 상품명 최적화가 필요합니다." in _main_src
-   and "키워드를 포함시키세요." in _main_src,
-   "L6(4차): 일반 조언 · 미노출 문장의 글이 서버(main.py)가 만드는 글과 같다(서버 글이 바뀌면 여기서 알린다)")
-ok(pf._seo_depth_claims("첫 페이지 미노출") == [40] and pf._seo_depth_claims("첫 화면") == [40] and pf._seo_depth_claims("상위 200위권 밖") == [200],
-   "L6(4차): 「첫 페이지」는 40위로 읽는다")
+_blk = _main_src[_main_src.index("# --- 개선 제안 ---"):]
+_blk = _blk[:_blk.index("데이터 신뢰 등급")]
+_made = re.findall(r'suggestions\.append\(f?"((?:[^"\\]|\\.)*)"\)', _blk)
+_made = [x.replace("{req.keyword}", KW).replace("{int((price_ratio-1)*100)}", "35") for x in _made]
+ok(len(_made) == 10 and _blk.count("suggestions.append(") == 10 and not [x for x in _made if "{" in x],
+   "L6(5차): 서버(main.py)가 만드는 SEO 조언은 열 가지다(늘거나 바뀌면 제안서 쪽 목록도 고친다): %s" % len(_made))
+_kinds = [pf._seo_advice_kind(x, KW) for x in _made]
+ok(None not in _kinds and _kinds.count("rank") == 1 and _kinds.count("short") == 1 and _kinds.count("plain") == 8
+   and sorted(_made) == sorted(list(pf.SEO_ADVICE) + [SHORT, MISS200, KWADV, PRICE]),
+   "L6(5차): 서버가 만드는 열 가지를 제안서 쪽이 모두 알아본다(그대로 8 · 짧은 상품명 1 · 미노출 1): %s" % [x for x, k in zip(_made, _kinds) if k is None])
 
 print(f"proposal_v3: {passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

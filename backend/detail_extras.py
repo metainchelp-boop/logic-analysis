@@ -4,137 +4,145 @@
    여기는 표준 라이브러리만 써서 게이트가 직접 시험한다(`keyword_fit`·`detail_html_store` 와 같은 이유).
 
 ⚠️ **지어내지 않는다** — 못 읽으면 ``None`` · ``""`` 이다. 0 으로 채우지 않는다(0 은 「재 보니 0」이다).
-   숫자는 **전체를 읽을 수 있을 때만** 쓴다 — 「1.2만」을 1 로, 「1,2,3」을 123 으로 읽지 않는다(어림값 · 모르는 표기는 미확인).
-   숫자와 단위 사이에 태그 · 주석 · 공백 기호(&nbsp;)가 끼어 있어도 같다 — ``<b>1</b>만`` · ``1&nbsp;만`` 은 1 이 아니다(독립 확인 2차 L5).
-   다만 숫자가 든 칸이 끝나고 **다음 항목의 낱말**이 단위 글자로 시작하는 것은 단위가 아니다 —
-   ``<dt>관심고객수</dt><dd>123</dd><dt>만족도</dt>`` 는 123 이다(독립 확인 3차 L5 · 정확한 값을 놓치지 않는다).
-   라벨과 숫자가 든 글자 태그가 닫힌 **바로 옆 글자 태그**의 단위는 같은 줄이다 — ``<span>관심고객수 1</span><span>만</span>`` 은 1 이 아니다.
-   표의 다음 칸이 소수(``<td>123</td><td>4.8점</td>``)면 이어지는 숫자가 아니라 다른 값이다 — 123 이다(독립 확인 4차 L5).
 
-근거(2026-12-14 운영 보관분 300건 실측 · 진단 가지 proposal_probe · 읽기 전용)
-  · 관심고객수 — 299건에 ``>관심고객수 12,345</span>`` 모양의 글자로 들어 있다(같은 span 안 · 숫자 앞 공백).
+⚠️ **관심고객수는 운영에서 확인한 자리 하나만 읽는다**(독립 확인 5차 L5 — 여러 모양을 읽으려다 다섯 번 틀렸다).
+   글자 모양이 아니라 **태그 구조**로 본다(표준 라이브러리 HTML 파서 — 속성 값 · 스크립트 · 주석 속 글자를 글로 잘못 보지 않는다).
+   · 읽는 자리: 스토어 이름 아래, 「도움말」 단추가 바로 뒤에 붙은 글 —
+
+         <div 또는 li> <span>관심고객수 12,345</span> <div> <button> (그림) <span>도움말</span> </button>
+
+     ① ``span`` 안에 글이 그것 하나뿐이다 — 「관심고객수」 · 온전한 정수 하나 · (「명」). React 가 끼우는 주석은 걷고 잇는다.
+        사이에는 공백만 온다(폭 없는 글자 같은 안 보이는 글자가 끼면 읽지 않는다).
+     ② 그 ``span`` 은 ``div``·``li`` 가 열린 바로 다음에 온다(그 칸의 첫 글이다 — 앞에 다른 글이 없다).
+     ③ ``span`` 이 닫히면 바로 ``div`` · ``button`` 이 열리고, 그 단추 안의 첫 글이 「도움말」이다(관심고객수 설명을 여는 단추).
+     ④ 조상 태그는 ``html`` · ``body`` · ``div`` · ``ul`` · ``li`` 뿐이다(운영에서 본 것 전부).
+   · 그 밖은 **모두 None** 이다 — 다른 태그에 든 것(``<p>`` · ``<td>`` · ``<dt>/<dd>``), 단추가 없는 것, 숫자가 태그로 나뉜 것,
+     어림값(「1.2만」·「999+」), 앞에 글이 붙은 것(``<b>전일</b><span>…``), 지운 글·안 보이는 구역(``<del>`` · ``<template>``) 안의 것,
+     뒤에 다른 단추가 오는 것(``…123</span><span>+ 알림받기</span>``).
+     틀린 값을 싣는 것보다 비우는 것이 낫다(제안서에는 「확인하지 못했습니다」로 나간다).
+   · 같은 자리가 여러 번 나오고 값이 서로 다르면 None(어느 것이 스토어 값인지 모른다).
+   · 한계 — 화면 꾸밈(CSS)으로 숨긴 글은 가리지 못한다. 네이버가 이 자리의 태그를 바꾸면 그때부터 None 이다(틀린 값은 아니다).
+
+근거(운영 보관분 300건 실측 · 진단 가지 proposal_probe=fans · 읽기 전용 · 2026-12-15)
+  · 「관심고객」 글자가 있는 299건이 모두 위 자리다(서로 다른 스토어 297곳 · 그 자리 571번). 한 화면에 한 번(조상 html·body·div) 또는
+    두 번(둘째는 ul·li 안) 나오고 값은 같다. 글은 ``관심고객수 12,345`` 272건 · ``관심고객수 <!-- -->12,345`` 27건. 다른 자리는 한 건도 없었다.
+    뒤의 단추는 571번 모두 ``<div><button><svg>…</svg><span>도움말</span></button>`` 이다.
+  · 한 건 읽는 데 평균 0.2~0.3초(가장 긴 것 1초).
   · 상품명    — 300건 모두 ``<meta property="og:title" content="상품명 : 스토어명">`` 이 있다.
 """
 import html as _html
 import re
+from html.parser import HTMLParser
 
 #: 관심고객수로 볼 수 있는 가장 큰 값 — 그보다 크면 다른 숫자를 잘못 읽은 것으로 보고 버린다.
 MAX_FANS = 50_000_000
+#: 이보다 큰 HTML 은 읽지 않는다(올릴 수 있는 상세 HTML 은 10MB 까지다).
+MAX_HTML_CHARS = 12_000_000
 
-#: 공백으로 치는 것 — 공백 글자와 공백 기호(&nbsp; · &#160; · &#xA0;).
-_WS = r"(?:\s|&nbsp;|&#160;|&#[xX][aA]0;)"
-#: 숫자 덩어리를 끝까지 잡는다(쉼표 · 점 포함) — 「1.2만」의 1 · 「1,2,3」의 123 처럼 **일부만** 읽지 않으려고.
-#: 1번 묶음 = 「관심고객수」와 숫자 사이(공백 · 태그 최대 3개) · 2번 묶음 = 숫자.
-_FANS_RX = re.compile(r"관심고객수(" + _WS + r"*(?:<[^>]{0,200}>" + _WS + r"*){0,3})(\d[\d,.]{0,14})")
-#: 읽어도 되는 숫자 — 숫자만(12345)이거나 세 자리마다 쉼표(12,345). 그 밖은 모르는 표기다.
-_FANS_NUM_RX = re.compile(r"^(?:\d{1,3}(?:,\d{3})+|\d+)$")
-#: 숫자 바로 뒤에 붙으면 「어림값」이라는 뜻인 글자(1.2만 · 3천 · 12k · 999+) — 정확한 수가 아니므로 읽지 않는다.
-_FANS_APPROX_TAIL = frozenset("만천억조kKmM+~%")
-_TAG_RX = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9:-]*)[^<>]{0,400}?(/?)>")
-_ENTITY_RX = re.compile(r"&(?:#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});")
-#: 여닫는 짝이 없는 태그 — 깊이를 바꾸지 않는다.
-_VOID_TAGS = frozenset(("img", "input", "meta", "link", "wbr", "source", "area", "base", "col", "embed", "param", "track"))
-#: 줄을 가르는 태그 — 그 뒤는 다른 줄이다.
-_BREAK_TAGS = frozenset(("br", "hr"))
-#: 칸·항목을 가르는 태그 — 이 태그가 열리거나 닫히면 숫자가 든 칸이 끝난 것이다(표 칸 · 목록 항목 · 문단).
-#: 그 뒤의 글자는 보통 **다음 항목**이다(``<dd>123</dd><dt>만족도`` 의 「만」은 단위가 아니다 — 독립 확인 3차 L5).
-_CELL_TAGS = frozenset(("dt", "dd", "dl", "th", "td", "tr", "table", "thead", "tbody", "tfoot", "li", "ul", "ol", "p", "div",
-                        "section", "article", "aside", "header", "footer", "nav", "main", "figure", "figcaption",
-                        "h1", "h2", "h3", "h4", "h5", "h6"))
-#: 글자를 꾸미기만 하는 태그 — 줄도 칸도 바꾸지 않는다. 라벨과 숫자를 품은 상자를 벗어난 뒤에도 이 태그만 지났으면 같은 줄이다.
-_INLINE_TAGS = frozenset(("span", "b", "strong", "em", "i", "u", "s", "small", "sub", "sup", "font", "mark", "ins", "del", "bdi", "bdo",
-                          "abbr", "cite", "code", "q", "time", "data", "var", "kbd", "samp"))
-#: 단위 글자 뒤에 와도 여전히 단위인 글자 — 「1만명」「3천여」「1만개」「1만이 넘는」「1만원」. 그 밖의 한글·영문이 이어지면 낱말이다(「만족도」「천연」「KC」).
-_UNIT_FOLLOW = frozenset("명여개건이가을를은는의에도과와원")
-#: 뒤따르는 글의 첫 숫자 덩어리 — 소수(4.8)인지 본다.
-_NEXT_NUM_RX = re.compile(r"\d[\d,]*(\.\d+)?")
-#: 눈에 안 보이는 글자(폭 없는 공백 · 줄바꿈 금지 표시 · BOM).
-_ZERO_WIDTH = frozenset("\u200b\u200c\u200d\u2060\ufeff")
-#: 숫자 뒤를 살피는 한도 — 글자 수 · 태그 수.
-_TAIL_CHARS, _TAIL_TAGS = 400, 8
+#: ① 읽는 글 — 「관심고객수」 · 온전한 정수(숫자만이거나 세 자리마다 쉼표 · 0 으로 시작하지 않음) · (「명」). 그 태그의 글 전체가 이 꼴이어야 한다.
+_FANS_TEXT_RX = re.compile(r"\s*관심고객수\s*(0|[1-9][0-9]{0,2}(?:,[0-9]{3})+|[1-9][0-9]*)\s*(?:명\s*)?")
+#: ① 글을 품는 태그 · ② 그 태그가 첫 글로 들어가는 칸 · ④ 조상으로 올 수 있는 태그 — 운영에서 본 것 전부.
+_FANS_HOLDER = "span"
+_FANS_PARENTS = frozenset(("div", "li"))
+_FANS_ANCESTORS = frozenset(("html", "body", "div", "ul", "li"))
+#: ③ 글 다음에 열리는 태그 둘 · 그 단추 안의 첫 글(공백을 뗀 것).
+_FANS_NEXT = ("div", "button")
+_FANS_BUTTON_TEXT = "도움말"
+#: 닫는 태그가 없는 태그 — 열린 태그 더미에 쌓지 않는다.
+_VOID_TAGS = frozenset(("area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"))
+#: 안의 글이 화면에 나오지 않는 태그.
+_UNSEEN_TAGS = frozenset(("script", "style", "template", "noscript", "textarea", "title", "select", "option", "datalist"))
+#: 단추 글을 찾을 때 건너뛰는 태그 수(단추 안의 그림 — ``<svg><circle/><path/><rect/></svg>``).
+_BUTTON_TAGS = 24
 
 
-def _levels(run):
-    """「관심고객수」와 숫자 사이 태그를 지나며 (숫자 자리의 깊이, 지나온 가장 얕은 깊이)를 센다. 라벨 자리가 0 이다.
+class _Tokens(HTMLParser):
+    """HTML 을 태그·글 토막으로 나눈다.
 
-    가장 얕은 깊이가 라벨과 숫자를 함께 품는 상자다 — ``<span>관심고객수</span><em>7</em>`` 이면 -1."""
-    depth = floor = 0
-    for m in _TAG_RX.finditer(run):
-        name = m.group(2).lower()
-        if m.group(1):
-            depth -= 1
-            floor = min(floor, depth)
-        elif not m.group(3) and name not in _VOID_TAGS and name not in _BREAK_TAGS:
-            depth += 1
-    return depth, floor
+    ``toks`` — ("S", 태그, 조상들) · ("E", 태그, None) · ("T", 글, 안 보이는 글인가).
+    주석은 버리고, 주석으로 갈린 글은 한 토막으로 잇는다(React 의 ``관심고객수 <!-- -->12,345``). 공백뿐인 글은 싣지 않는다.
+    조상은 글을 품는 태그(span)에만 적는다.
+    """
 
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.toks = []
+        self.stack = []
 
-def _next_visible(src, pos, depth, floor):
-    """숫자 바로 뒤에 처음 보이는 글(12자까지 · 태그 앞에서 끊음)과, 그 사이에 태그를 지났는지 · 칸이 바뀌었는지를 돌려준다.
+    def handle_starttag(self, tag, attrs):
+        self.toks.append(("S", tag, tuple(self.stack) if tag == _FANS_HOLDER else None))
+        if tag not in _VOID_TAGS:
+            self.stack.append(tag)
 
-    돌려주는 것: (보이는 글 · 없으면 "", 태그를 하나라도 지났는가, 칸·항목 태그(_CELL_TAGS)를 지났는가).
-    줄을 가르는 태그를 만나면 멈춘다(그 뒤는 다른 줄이다).
-    라벨과 숫자를 함께 품은 상자(``floor``)를 벗어난 뒤에는 닫는 태그와 **글자 태그(_INLINE_TAGS)**만 건너 살핀다 —
-    ``<span>관심고객수 1</span><span>만</span>`` · ``<a>관심고객수 1</a>만`` 의 「만」은 같은 줄이라 본다.
-    상자를 벗어난 뒤 다른 태그(칸 · 단추 · 링크 …)가 **열리면** 그 뒤는 다른 항목이라 멈춘다
-    (``…12,345</span><div><button>+ 알림받기`` 의 「+」는 단위가 아니다 — 운영 보관분의 실제 모양)."""
-    end = min(len(src), pos + _TAIL_CHARS)
-    tags = 0
-    tagged = crossed = left = False
-    while pos < end:
-        ch = src[pos]
-        if ch.isspace() or ch in _ZERO_WIDTH:
-            pos += 1
-            continue
-        if ch == "<":
-            if src.startswith("<!--", pos):
-                j = src.find("-->", pos + 4)
-                if j < 0:
-                    return "", tagged, crossed
-                pos = j + 3
-                continue
-            m = _TAG_RX.match(src, pos)
-            if m:
-                name = m.group(2).lower()
-                if name in _BREAK_TAGS:
-                    return "", tagged, crossed
-                if m.group(1):
-                    depth -= 1
-                    if depth < floor:
-                        left = True
-                elif not m.group(3) and name not in _VOID_TAGS:
-                    depth += 1
-                if left and not m.group(1) and name not in _INLINE_TAGS:
-                    return "", tagged, crossed     # 상자를 벗어난 뒤 새 칸·부품이 열린다 — 그 뒤는 다른 항목
-                tagged = True
-                if name in _CELL_TAGS:
-                    crossed = True
-                tags += 1
-                if tags > _TAIL_TAGS:
-                    return "", tagged, crossed
-                pos = m.end()
-                continue
-        if ch == "&":
-            m = _ENTITY_RX.match(src, pos)
-            dec = _html.unescape(m.group(0)) if m else ""
-            if m and dec != m.group(0):
-                if not dec.strip() or all(c in _ZERO_WIDTH for c in dec):
-                    pos = m.end()
-                    continue
-                return dec[:1] + _html.unescape(src[m.end():m.end() + 24].split("<")[0])[:11], tagged, crossed
-        return _html.unescape(src[pos:pos + 24].split("<")[0])[:12], tagged, crossed
-    return "", tagged, crossed
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)      # 브라우저는 「/>」를 보지 않는다 — 빈 태그가 아니면 열린 채다
+
+    def handle_endtag(self, tag):
+        self.toks.append(("E", tag, None))
+        if tag in self.stack:
+            while self.stack.pop() != tag:
+                pass
+
+    def handle_data(self, data):
+        unseen = any(t in _UNSEEN_TAGS for t in self.stack)
+        last = self.toks[-1] if self.toks else None
+        if last and last[0] == "T" and last[2] == unseen:
+            self.toks[-1] = ("T", last[1] + data, unseen)
+        elif data.strip():
+            self.toks.append(("T", data, unseen))
 
 
-def _is_word_start(two):
-    """단위 글자로 시작하지만 단위가 아니라 **낱말의 첫 글자**인가 — 「만족도」「천연」「KC인증」.
+def _button_text(toks, k):
+    """단추가 열린 다음(``k``)부터 그 단추 안에서 처음 보이는 글(공백을 뗀 것). 태그는 ``_BUTTON_TAGS`` 개까지 건너뛴다. 없으면 ""."""
+    for kind, val, flag in toks[k:k + _BUTTON_TAGS + 1]:
+        if kind == "T":
+            if flag:
+                return ""                     # 안 보이는 글이 먼저 온다 — 모르면 엄격한 쪽
+            return re.sub(r"\s+", "", val)
+        if kind == "E" and val == _FANS_NEXT[1]:
+            return ""                         # 글 없이 단추가 닫혔다
+    return ""
 
-    단위 글자 바로 뒤에 한글·영문이 이어지면 낱말이다. 「명」「여」「개」「건」과 조사(1만명 · 3천여 · 1만이 넘는)는 단위에 붙는 말이라 뺀다.
-    뒤가 비었거나 태그·공백·기호면 단위만 따로 선 것이다(``<div>1</div><div>만</div>``) — 낱말이 아니다."""
-    nxt = two[1:2]
-    if not nxt or nxt in _UNIT_FOLLOW:
+
+def _is_fans_spot(toks, i):
+    """``toks[i]`` 가 「관심고객수 N」 글일 때 — 운영에서 확인한 그 자리인가(모듈 머리말 ①~④)."""
+    if i < 2 or i + 3 >= len(toks):
         return False
-    return ("가" <= nxt <= "힣") or nxt.isascii() and nxt.isalpha()
+    parent, holder = toks[i - 2], toks[i - 1]
+    if holder[:2] != ("S", _FANS_HOLDER) or parent[0] != "S" or parent[1] not in _FANS_PARENTS:
+        return False
+    if not all(t in _FANS_ANCESTORS for t in holder[2]):
+        return False
+    if toks[i + 1][:2] != ("E", _FANS_HOLDER):
+        return False
+    if toks[i + 2][:2] != ("S", _FANS_NEXT[0]) or toks[i + 3][:2] != ("S", _FANS_NEXT[1]):
+        return False
+    return _button_text(toks, i + 4) == _FANS_BUTTON_TEXT
+
+
+def store_fans(html):
+    """스토어 관심고객수(「알림받기」를 누른 고객 수). 운영에서 확인한 자리 하나만 읽고, 그 밖은 None(모듈 머리말)."""
+    try:
+        src = html or ""
+        if "관심고객수" not in src or len(src) > MAX_HTML_CHARS:
+            return None
+        p = _Tokens()
+        p.feed(src)
+        p.close()
+        toks = p.toks
+        found = set()
+        for i, (kind, val, flag) in enumerate(toks):
+            if kind != "T" or "관심고객수" not in val:
+                continue
+            m = _FANS_TEXT_RX.fullmatch(val)
+            if not m or not _is_fans_spot(toks, i):
+                continue
+            n = int(m.group(1).replace(",", ""))
+            if 0 <= n <= MAX_FANS:
+                found.add(n)
+        return found.pop() if len(found) == 1 else None
+    except Exception:
+        return None
 
 
 _OG_RX = (
@@ -143,40 +151,6 @@ _OG_RX = (
     re.compile(r"<meta[^>]+content=\"([^\"]*)\"[^>]*property=[\"']og:title[\"']", re.I),
     re.compile(r"<meta[^>]+content='([^']*)'[^>]*property=[\"']og:title[\"']", re.I),
 )
-
-
-def store_fans(html):
-    """스토어 관심고객수(「알림받기」를 누른 고객 수). 못 읽으면 None."""
-    try:
-        m = _FANS_RX.search(html or "")
-        if not m:
-            return None
-        src = html or ""
-        token = m.group(2).rstrip(".,")       # 문장 끝 마침표 · 쉼표는 숫자가 아니다
-        depth, floor = _levels(m.group(1))
-        nxt, tagged, crossed = _next_visible(src, m.end(2), depth, floor)
-        if nxt[:1] in _FANS_APPROX_TAIL and nxt and not (tagged and _is_word_start(nxt)):
-            # 「1.2만」「3천」「999+」「<b>1</b>만」「1&nbsp;만」「<span>…1</span><span>만</span>」 — 어림값은 미확인.
-            # 태그를 지난 뒤의 글자는 다른 낱말의 첫 글자일 수 있다(``<dd>123</dd><dt>만족도``) — 낱말이면 단위가 아니다.
-            # 태그를 지났어도 단위만 따로 서 있으면(``<div>1</div><div>만</div>``) 어림값으로 본다(모르면 미확인 쪽).
-            # 같은 글 안(태그를 안 지남)에서는 낱말처럼 보여도 미확인이다(「1만족」「123 만족도」).
-            return None
-        if nxt[:1] in ".," and nxt[1:2].isdigit():
-            return None                       # 「<b>12</b>,345」「<b>1</b>.2만」 — 숫자가 더 이어진다(전체를 읽지 못했다)
-        if nxt[:1].isdigit():
-            # 숫자 뒤에 또 숫자가 온다 — 이어지는 숫자일 수 있으면 미확인(「12 345」「<b>12</b><b>345</b>」「<dd>12</dd><dd>345</dd>」).
-            # 이어질 수 없는 꼴일 때만 다른 값으로 본다:
-            #  · 이미 쉼표로 끊어 쓴 수(12,345) 뒤의 숫자 — 쉼표 없이 이어 붙으면 수가 아니다(``…12,345</span><span>1,234개 상품``).
-            #  · 칸이 바뀐 뒤의 소수(``<td>123</td><td>4.8점</td>``) — 관심고객수는 정수라 소수는 다른 지표다.
-            nm = _NEXT_NUM_RX.match(nxt)
-            if not tagged or not ("," in token or (crossed and nm and nm.group(1))):
-                return None
-        if not _FANS_NUM_RX.match(token):
-            return None                       # 「1.2」「1,2,3」「12,34」 — 숫자 전체를 읽을 수 없으면 미확인
-        n = int(token.replace(",", ""))
-        return n if 0 <= n <= MAX_FANS else None
-    except Exception:
-        return None
 
 
 def product_name(html, store_name=""):

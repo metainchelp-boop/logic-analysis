@@ -16,6 +16,7 @@
 """
 
 import json
+import os
 import re
 from datetime import date
 
@@ -80,7 +81,9 @@ _RANK_SEEN_RX = re.compile(r"눈에(?:잘)?(?:띄|띕|띈)|묻혀|묻히|가려�
 #:   순위: 순위 · 랭킹 · 등수 · ○위 · ○등 · 선두 · 최상위 · 상위 · TOP · 베스트 …
 #:   노출: 노출 · 검색(아래 예외 말고 모두) · 쇼핑탭 · ○페이지 · 첫 화면 · (결과·목록) 상단 …
 #:   유입: 유입 · 트래픽 · 방문 · 조회 · 도달 · 점유 · 클릭
-#: 뺀 것 — 「우선순위」 · 「검색량」·「검색 수요」·「검색어」·「검색 키워드」·「월 ○회 검색되는」(키워드 지표) · 「검색광고」(광고 상품 이름)
+#: 뺀 것 — 「우선순위」 · 「검색량」·「검색 수요」·「검색어」·「검색 키워드」(키워드 지표) · 「검색광고」(광고 상품 이름)
+#:      (「월 ○회 검색되는」은 5차까지 뺐다가 주제어로 되돌렸다 — 「매회 검색할 때마다 … 맨 먼저 나옵니다」가 그 틈으로 지나갔다. 뺀 낱말도
+#:       같은 문장에 「나온다/보인다」가 있으면 버린다 — _RANK_WHERE_RX · _RANK_APPEAR_RX)
 #:      · 「검색 시즌」 · 「상세페이지 첫 화면」·「상세페이지 상단」 · 「1등급」(품질 등급) · 「상위 키워드」.
 #: 종전에 뺐던 「1순위」 · 「1페이지 경쟁 상품」 · 「쇼핑 클릭」 · 「유입이 적으면」은 이제 주제어다 — 그 말을 쓰는 규칙 문장 칸은 잠긴다
 #: (예외가 많을수록 「검색 1순위 상품입니다」 같은 문장이 그 틈으로 지나간다).
@@ -90,7 +93,20 @@ _RANK_TALK_RX = re.compile(r"노출|(?<!우선)순위|랭킹|랭크|등수|\d+�
                            r"|유입|트래픽|방문|조회|도달|점유|클릭"
                            r"|\d+페이지|첫페이지|쇼핑탭|(?<!페이지)첫화면"
                            r"|상위(?!키워드|검색어)|(?:결과|목록)상단|상단(?:에|으로)(?:올라|올리|뜨|떠|보이|위치|자리|진입|랭)"
-                           r"|(?<!회)검색(?!량|수요|어|광고|시즌|시장|의도|키워드)")
+                           r"|검색(?!량|수요|어|광고|시즌|시장|의도|키워드)")
+#: 자리를 말하는 낱말 — 「맨 먼저」「맨 앞」「가장 위」「첫 번째로」. 검색 결과의 자리를 주제어 없이 말할 때 쓰는 말이다
+#: (「매회 검색할 때마다 이 상품이 맨 먼저 나옵니다」 — 독립 확인 5차 L2). 「가장 먼저 할 일」 같은 글도 함께 버려진다(대가 · 규칙 문장이 대신 들어간다).
+_RANK_POS_RX = re.compile(r"맨(?:먼저|앞|처음|위|꼭대기|윗)|(?:가장|제일)(?:먼저|앞|위|처음|윗)|첫(?:번째|째|줄|자리|머리)|1번째|한번째"
+                          r"|앞(?:자리|순서|줄|쪽에)|윗(?:자리|줄|쪽에)|먼저(?:나오|나옵|나와|나온|보이|보입|보여|뜨|뜹|떠|뜬|잡히|잡힙)")
+#: 「어디서 찾는다」는 말 — 검색(예외로 둔 '검색량'·'검색어' 포함) · 네이버 · 쇼핑. 같은 문장에 「나온다/보인다/뜬다」(_RANK_APPEAR_RX)가 있으면
+#: 검색 결과에 어떻게 나오는지를 말하는 글이다 — 「검색어를 넣으면 이 상품이 바로 나옵니다」 · 「네이버에서 이 상품이 잘 보입니다」.
+_RANK_WHERE_RX = re.compile(r"검색|네이버|쇼핑|포털|가격비교")
+_RANK_APPEAR_RX = re.compile(r"나오|나옵|나와|나온|나올|나타나|나타납|나타난|뜨는|뜨지|뜨고|뜨면|뜹|뜬다|뜰|떠오|떠있|떴|보이|보입|보여|보인|보일"
+                             r"|잡히|잡힙|잡혀|걸리|걸립|걸려|올라오|올라옵|올라와|올라있|찾아지|찾을수|찾기|찾지|발견|자리잡|자리를잡|위치")
+#: 경쟁 속 처지를 말하는 낱말 — 「밀려 있다」「앞서 있다」「열세다」「존재감이 약하다」「2쪽에 머문다」. 「어디서」와 같은 문장에 있으면
+#: 검색 결과 속 자리를 돌려 말한 글이다(「네이버에서 이 상품은 경쟁사보다 앞서 있습니다」 · 「검색어 기준으로 뒤쪽에 있습니다」).
+_RANK_RIVAL_RX = re.compile(r"밀려|밀리|밀립|앞서|앞선|앞섭|뒤처|뒤쳐|뒤지|뒤진|우세|열세|강세|약세|우위|존재감|입지|두각|돋보"
+                            r"|(?:뒤|아래)쪽|\d쪽|머물|머무|선택받|지나치|지나칩|만나기|만날수|눈에들|줄줄이")
 #: ① 규칙 문장이 순위 미확인을 다루는 꼴 — 「순위는 이번 분석에서 확인하지 못했습니다」「순위를 확인한 뒤」「순위는 상담 때 함께 확인해」
 _RANK_UNKNOWN_RULE_RX = re.compile(r"순위[^.。!?]{0,24}(?:확인하지못|확인한뒤|함께확인)")
 #: 「모른다」고 쓴 말 — 상품명 단정 검사 전에 걷어 낸다
@@ -99,18 +115,36 @@ _UNKNOWN_RX = re.compile(r"확인하지못|확인못|확인할수없|확인할�
 _NAME_CLAIM_RX = re.compile(r"상품명[^.。!?]{0,40}(없습니다|없어|없는|빠져|누락|포함되어있지|들어있지않)")
 
 
+#: 순위를 못 잰 제안서의 AI 문장을 어떻게 할지 — 서버 .env 의 ``PROPOSAL_RANK_UNKNOWN_COPY`` (재배포 없이 바꾼다).
+#:   filter(기본) — AI 문장을 쓰되 ①②로 거른다. 목록 밖의 돌려 말하기는 막지 못한다(한계).
+#:   rules        — AI 를 부르지 않고 규칙 문장만 쓴다. 순위 얘기가 샐 길이 없다(대가 — 그 제안서에는 AI 가 다듬은 문장이 없다).
+RANK_UNKNOWN_COPY_ENV = "PROPOSAL_RANK_UNKNOWN_COPY"
+
+
+def rank_unknown_rules_only():
+    """순위를 못 잰 제안서는 규칙 문장만 쓰도록 켜 두었는가(``PROPOSAL_RANK_UNKNOWN_COPY=rules``)."""
+    return os.getenv(RANK_UNKNOWN_COPY_ENV, "filter").strip().lower() in ("rules", "rule", "template", "off")
+
+
+def is_rank_unknown(f):
+    """판본 3 사실값에서 순위를 못 쟀는가(옛 사실값은 이 구분이 없어 False)."""
+    return (f.get("version") or 0) >= 3 and _get(f, "rank.status") == "미확인"
+
+
 def rank_state_said(text_ns, quote=False):
     """순위를 못 쟀는데 순위·노출·유입을 말했는가 — ``text_ns`` 는 공백을 뗀 글. 상태든 계획이든 그 주제를 꺼내면 True 다.
 
     ``quote`` 는 리뷰를 옮겨 쓰는 칸(voc.hook*) — 구매자 원문의 「눈에 띄는」「찾지 못했다」는 검색 노출 얘기가 아니라 보지 않는다.
     """
-    if _RANK_TALK_RX.search(text_ns):
+    if _RANK_TALK_RX.search(text_ns) or _RANK_POS_RX.search(text_ns):
         return True
     if _RANK_WORD_RX.search(text_ns) or _RANK_SUBJECT_RX.search(text_ns) or _RANK_PLACE_RX.search(text_ns):
         return True
     if not quote and _RANK_SEEN_RX.search(text_ns):
         return True
     for sent in _SENT_SPLIT_RX.split(text_ns):
+        if _RANK_WHERE_RX.search(sent) and (_RANK_APPEAR_RX.search(sent) or _RANK_RIVAL_RX.search(sent)):
+            return True                       # 「검색어를 넣으면 … 나옵니다」 · 「네이버에서 … 앞서 있습니다」 — 어디서 + 나온다/보인다/밀린다
         m = _RANK_TOPIC_RX.search(sent)
         if m and _RANK_DONE_RX.search(sent[m.start():]):
             return True
@@ -543,8 +577,10 @@ def validate(ai, f, base=None):
     today = _today(f)
     # 판본 3 사실값에서만 본다 — 순위를 못 쟀는가 · 상품명을 모르는가(옛 사실값은 이 구분이 없어 종전대로).
     v3 = (f.get("version") or 0) >= 3
-    rank_unknown = v3 and _get(f, "rank.status") == "미확인"
+    rank_unknown = is_rank_unknown(f)
     name_unknown = v3 and not _get(f, "product.name")
+    if rank_unknown and rank_unknown_rules_only():
+        return ok, [(str(k), "순위 미확인 — 규칙 문장만") for k in ai]
     locked = rank_locked(base if base is not None else template(f)) if rank_unknown else set()
     for key, val in ai.items():
         if key not in FIELDS:
@@ -645,6 +681,9 @@ def generate(f, api_key=None, client=None, model=MODEL, timeout=90):
     """
     base = template(f)
     result = {"copy": dict(base), "source": {"ai": [], "template": sorted(base)}, "aiProblems": []}
+    if is_rank_unknown(f) and rank_unknown_rules_only():
+        result["aiProblems"].append("순위 미확인 — 규칙 문장만 사용(" + RANK_UNKNOWN_COPY_ENV + "=rules)")
+        return result
     if client is None and not api_key:
         result["aiProblems"].append("AI 키 없음 — 규칙 문장만 사용")
         return result

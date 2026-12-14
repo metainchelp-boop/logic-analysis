@@ -437,7 +437,7 @@ ok(kf.other_item_with_main("라면떡볶이", TTEOK, "떡볶이") == "other_form
    and kf.other_item_with_main("국수육수", STOCK, "육수") is None and kf.other_item_with_main("라면김치", {"name": "포기김치 3kg"}, "김치") is None
    and kf.other_item_with_main("라면냄비세트", {"name": "양수 냄비 세트"}, "냄비세트") is None,
    "L3(3차): 먹는 것 — 면에 곁들이는 것(육수 · 김치)만 쓰임새, 그 밖(떡볶이 · 전골)은 다른 상품 · '냄비세트'는 도구")
-ok(kf._is_food(KIT) is True and kf._is_food(POT) is False and kf._is_food({"name": "x"}) is None, "L3(3차): 먹는 것인지는 분류로 본다(없으면 모름)")
+ok(kf._is_food(KIT) is True and kf._is_food(POT) is None and kf._is_food({"name": "x"}) is None, "L3(3차): 먹는 것으로 확인되는지만 분류로 본다(그 밖은 모름)")
 # 독립 확인 4차 L3 — 맨 위 분류가 '식품'이 아니어도 먹는 것은 많다. 「먹는 것이 아니다」는 확실할 때만(모르면 엄격한 쪽).
 BABY = {"name": "한우 이유식 중기 6팩"}
 ok(kf.other_item_with_main("우동이유식", dict(BABY, category="식품 > 이유식"), "이유식") == "other_form"
@@ -448,10 +448,10 @@ ok(kf.other_item_with_main("우동이유식", dict(BABY, category="식품 > 이�
 ok(kf._is_food({"category": "출산/육아 > 이유식"}) is True and kf._is_food({"category": "가공식품 > 밀키트"}) is True
    and kf._is_food({"category": "출산/육아 > 이유식용품 > 이유식기"}) is None and kf._is_food({"category": "생활/건강 > 주방용품 > 식품보관용기"}) is None
    and kf._is_food({"category": "출산/육아 > 유아용품 > 유아식"}) is None
-   and kf._is_food({"category": "디지털/가전 > 주방가전 > 전기포트"}) is False and kf._is_food({"category": "생활/건강>수납/정리용품"}) is False
+   and kf._is_food({"category": "디지털/가전 > 주방가전 > 전기포트"}) is None and kf._is_food({"category": "생활/건강>수납/정리용품"}) is None
    and kf._is_food({"category": "여가/생활편의 > 상품권"}) is None and kf._is_food({"category": "출산/육아"}) is None
    and kf._is_food({"category": " > "}) is None,
-   "L3(4차): 먹는 것 표지만 있으면 먹는 것 · 도구 표지나 먹는 것 없는 대분류만 있으면 아님 · 겹치거나 없으면 모름")
+   "L3(4차 · 5차): 먹는 것 표지만 있으면 먹는 것 · 그 밖(도구 표지 · 겹침 · 없음)은 모두 모름 — 「먹는 것이 아니다」는 분류로 정하지 않는다")
 ok(kf.other_item_with_main("라면용기", {"name": "밀폐 용기 3종", "category": "생활/건강 > 주방용품 > 식품보관용기"}, "용기") is None
    and kf.other_item_with_main("우동유아식", {"name": "소고기 유아식", "category": "출산/육아 > 유아용품 > 유아식"}, "유아식") == "other_form"
    and kf.other_item_with_main("라면냉장고", {"name": "김치냉장고 200L", "category": "디지털/가전 > 주방가전 > 김치냉장고"}, "냉장고") == "other_form",
@@ -462,6 +462,34 @@ ok(kf.other_item_with_main("우동상품권", {"name": "외식 상품권", "cate
    and kf.other_item_with_main("국수건조대", {"name": "스텐 건조대"}, "건조대") is None
    and kf.other_item_with_main("국수육수", {"name": "멸치 육수", "category": "출산/육아 > 이유식"}, "육수") is None,
    "L3(4차): 모르는 분류는 엄격한 쪽 · 확실한 도구 분류와 도구 말은 통과 · 곁들이는 것은 어느 분류든 통과")
+# 독립 확인 5차 L3 — 분류는 「먹는 것이 아니다」를 확정하지 못한다. 통과는 메인 키워드의 말(도구 · 곁들임)로만 정한다.
+RATION = {"name": "볶음밥 비상식량 10식"}
+ok(kf.other_item_with_main("우동비상식량", dict(RATION, category="스포츠/레저 > 캠핑 > 비상식량"), "비상식량") == "other_form"
+   and kf.other_item_with_main("우동비상식량", dict(RATION, category="비상식량"), "비상식량") == "other_form"
+   and kf.other_item_with_main("우동비상식량", RATION, "비상식량") == "other_form"
+   and kf.other_item_with_main("라면보충제", {"name": "단백질 보충제", "category": "스포츠/레저 > 헬스 > 보충제"}, "보충제") == "other_form"
+   and kf.other_item_with_main("우동쿠폰", {"name": "모바일 쿠폰", "category": "디지털/가전 > e쿠폰"}, "쿠폰") == "other_form",
+   "L3(5차): 먹는 것 없는 대분류 아래여도 메인 키워드가 도구 말이 아니면 앞에 붙은 면 이름은 다른 상품이다(스포츠/레저 > 캠핑 > 비상식량)")
+ok(all(kf.other_item_with_main("라면" + w, {"name": "주방 " + w, "category": c}, w) is None
+       for w in ("냄비", "그릇", "용기", "포트", "면기", "젓가락") for c in ("생활/건강 > 주방용품", "스포츠/레저 > 캠핑 > 취사용품", ""))
+   and kf.other_item_with_main("라면냄비", {"name": "냄비 밀키트", "category": "식품 > 밀키트"}, "냄비") == "other_form",
+   "L3(5차): 도구·그릇 말로 끝나면 어느 분류든 통과 · 먹는 것으로 확인되면 도구 말로 끝나도 통과시키지 않는다")
+ok(kf.other_item_with_main("라면치즈볼", {"name": "바삭 치즈볼 1kg"}, "치즈볼") == "other_form"
+   and kf.other_item_with_main("라면믹싱볼", {"name": "스텐 믹싱볼 3종"}, "믹싱볼") is None,
+   "L3(5차): 먹는 것 이름으로도 끝나는 말('볼')은 도구 말 목록에 두지 않는다(치즈볼 · 믹싱볼)")
+# L3(6차) — 도구·그릇 말 앞이 분량을 세는 말이면 그것은 먹는 것이다('국밥 한 그릇' · '떡볶이 2컵'). 분류가 없어도 통과시키지 않는다.
+SERVING = [("국밥한그릇", "우동국밥한그릇"), ("국밥 한 그릇", "우동 국밥 한 그릇"), ("떡볶이2컵", "라면떡볶이2컵"), ("떡볶이 두 컵", "라면떡볶이두컵"),
+           ("모둠회한접시", "우동모둠회한접시"), ("닭갈비2인분팬", "우동닭갈비2인분팬"), ("과일한컵", "국수과일한컵"), ("찌개반냄비", "라면찌개반냄비")]
+ok(all(kf.other_item_with_main(c, {"name": m}, m) == "other_form" for m, c in SERVING),
+   "L3(6차): 도구 말 앞이 분량을 세는 말이면 먹는 것으로 보고 통과시키지 않는다: %s"
+   % [(m, c) for m, c in SERVING if kf.other_item_with_main(c, {"name": m}, m) != "other_form"])
+TOOLS6 = [("스텐 냄비", "라면스텐냄비"), ("24cm 팬", "우동24cm팬"), ("3인용 냄비", "라면3인용냄비"), ("500ml 컵", "라면500ml컵"), ("종이컵", "라면종이컵"),
+          ("국수그릇", "칼국수국수그릇"), ("냄비세트", "라면냄비세트")]
+ok(all(kf.other_item_with_main(c, {"name": m}, m) is None for m, c in TOOLS6),
+   "L3(6차): 크기·용량·재질이 붙은 도구 말은 그대로 통과한다: %s" % [(m, c) for m, c in TOOLS6 if kf.other_item_with_main(c, {"name": m}, m) is not None])
+ok(kf._ends_with_tool("냄비") and kf._ends_with_tool("양수냄비") and not kf._ends_with_tool("국밥한그릇") and not kf._ends_with_tool("만두그릇")
+   and not kf._ends_with_tool("치즈볼") and not kf._ends_with_tool("밀키트"),
+   "L3(6차): 세는 말처럼 보이기만 해도 도구로 보지 않는다('만두그릇' — 통과시키지 않는 쪽)")
 
 print(f"keyword_fit: {passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)
