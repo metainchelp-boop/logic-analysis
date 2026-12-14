@@ -3546,7 +3546,8 @@ def _proposal_fetchers():
       (category_known — 그 분류를 코드로 바꿀 수 없으면 다시 받지 않는다 · skip — 통합검색에서 받은 추이는 또 받지 않는다)
     어느 것이 실패해도 제안서는 나온다(그 칸이 「미확인」이 될 뿐).
 
-    안전 밸브 — 데이터랩 하루 한도가 빠듯해지면 재배포 없이 서버 .env 에서 끈다(PROPOSAL_EXTRA_FETCH_ENABLED=false).
+    안전 밸브 — 데이터랩 하루 한도가 빠듯해지면 서버 .env 에 PROPOSAL_EXTRA_FETCH_ENABLED=false 를 넣고 **컨테이너를 다시 띄워** 끈다
+    (값은 프로세스가 뜰 때 읽는다 — .env 만 고쳐서는 바뀌지 않는다 · compose env_file).
     끄면 화면이 받아 둔 자료만으로 제안서를 만든다(종전 동작)."""
     if os.getenv("PROPOSAL_EXTRA_FETCH_ENABLED", "true").strip().lower() in ("false", "0", "off", "no"):
         return {}

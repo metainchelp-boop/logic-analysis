@@ -112,18 +112,23 @@ _RANK_UNKNOWN_RULE_RX = re.compile(r"순위[^.。!?]{0,24}(?:확인하지못|확
 #: 「모른다」고 쓴 말 — 상품명 단정 검사 전에 걷어 낸다
 _UNKNOWN_RX = re.compile(r"확인하지못|확인못|확인할수없|확인할자료[가는도]?없|재지못|측정하지못|읽지못|알수없|파악하지못|미확인")
 #: 상품명을 모를 때 나오면 안 되는 단정 — 모르는 상품명에 「○○가 없다」고 쓰지 않는다.
-_NAME_CLAIM_RX = re.compile(r"상품명[^.。!?]{0,40}(없습니다|없어|없는|빠져|누락|포함되어있지|들어있지않)")
+#: 문장을 나누지 않는다 — 「상품명」 뒤 어디든 그 말이 오면 버린다(공백을 뗀 글에서는 마침표가 문장 끝인지 알 수 없다 · 독립 확인 6차 L2 와 같은 틈).
+_NAME_CLAIM_RX = re.compile(r"상품명.*(없습니다|없어|없는|빠져|누락|포함되어있지|들어있지않)", re.S)
 
 
-#: 순위를 못 잰 제안서의 AI 문장을 어떻게 할지 — 서버 .env 의 ``PROPOSAL_RANK_UNKNOWN_COPY`` (재배포 없이 바꾼다).
-#:   filter(기본) — AI 문장을 쓰되 ①②로 거른다. 목록 밖의 돌려 말하기는 막지 못한다(한계).
-#:   rules        — AI 를 부르지 않고 규칙 문장만 쓴다. 순위 얘기가 샐 길이 없다(대가 — 그 제안서에는 AI 가 다듬은 문장이 없다).
+#: 순위를 못 잰 제안서의 AI 문장을 어떻게 할지 — 서버 .env 의 ``PROPOSAL_RANK_UNKNOWN_COPY``.
+#:   (없음 · 기본) — AI 를 부르지 않고 **규칙 문장만** 쓴다. 순위 얘기가 샐 길이 없다(대가 — 그 제안서에는 AI 가 다듬은 문장이 없다).
+#:   filter(· ai · on) — AI 문장을 쓰되 ①②로 거른다. 목록 밖의 돌려 말하기는 막지 못한다(한계 — 독립 확인 여섯 번 모두 새 문장이 지나갔다).
+#: 기본을 규칙 문장으로 둔 까닭(7차 · 2026-12-15) — 「못 잰 순위를 고객에게 단정하지 않는다」를 확인할 수 있는 쪽이 이쪽뿐이다.
+#: 값이 없거나 모르는 값이면 규칙 문장이다(모르면 안전한 쪽). 순위를 잰 제안서는 이 값과 상관없이 AI 가 다듬는다.
+#: ⚠️ 값은 프로세스가 뜰 때의 환경에서 읽는다 — 서버 .env 를 고친 것만으로는 바뀌지 않고 **컨테이너를 다시 띄워야** 한다(compose env_file).
 RANK_UNKNOWN_COPY_ENV = "PROPOSAL_RANK_UNKNOWN_COPY"
+_RANK_UNKNOWN_FILTER_VALUES = ("filter", "ai", "on")
 
 
 def rank_unknown_rules_only():
-    """순위를 못 잰 제안서는 규칙 문장만 쓰도록 켜 두었는가(``PROPOSAL_RANK_UNKNOWN_COPY=rules``)."""
-    return os.getenv(RANK_UNKNOWN_COPY_ENV, "filter").strip().lower() in ("rules", "rule", "template", "off")
+    """순위를 못 잰 제안서는 규칙 문장만 쓰는가 — 기본이 그렇다. ``PROPOSAL_RANK_UNKNOWN_COPY=filter``(· ai · on)일 때만 AI 문장을 걸러 쓴다."""
+    return os.getenv(RANK_UNKNOWN_COPY_ENV, "").strip().lower() not in _RANK_UNKNOWN_FILTER_VALUES
 
 
 def is_rank_unknown(f):
@@ -142,9 +147,12 @@ def rank_state_said(text_ns, quote=False):
         return True
     if not quote and _RANK_SEEN_RX.search(text_ns):
         return True
+    # 「검색어를 넣으면 … 나옵니다」 · 「네이버에서 … 앞서 있습니다」 — 어디서 + 나온다/보인다/밀린다.
+    # **칸 전체**에서 본다(문장을 나누지 않는다) — 글은 공백을 뗀 뒤라 마침표가 문장 끝인지 주소·소수점인지 알 수 없다
+    # (「네이버 쇼핑(example.test)에서 이 상품이 잘 보입니다」가 주소의 점에서 갈려 지나갔다 — 독립 확인 6차 L2).
+    if _RANK_WHERE_RX.search(text_ns) and (_RANK_APPEAR_RX.search(text_ns) or _RANK_RIVAL_RX.search(text_ns)):
+        return True
     for sent in _SENT_SPLIT_RX.split(text_ns):
-        if _RANK_WHERE_RX.search(sent) and (_RANK_APPEAR_RX.search(sent) or _RANK_RIVAL_RX.search(sent)):
-            return True                       # 「검색어를 넣으면 … 나옵니다」 · 「네이버에서 … 앞서 있습니다」 — 어디서 + 나온다/보인다/밀린다
         m = _RANK_TOPIC_RX.search(sent)
         if m and _RANK_DONE_RX.search(sent[m.start():]):
             return True
@@ -682,7 +690,7 @@ def generate(f, api_key=None, client=None, model=MODEL, timeout=90):
     base = template(f)
     result = {"copy": dict(base), "source": {"ai": [], "template": sorted(base)}, "aiProblems": []}
     if is_rank_unknown(f) and rank_unknown_rules_only():
-        result["aiProblems"].append("순위 미확인 — 규칙 문장만 사용(" + RANK_UNKNOWN_COPY_ENV + "=rules)")
+        result["aiProblems"].append("순위 미확인 — 규칙 문장만 사용(AI 문장을 쓰려면 " + RANK_UNKNOWN_COPY_ENV + "=filter)")
         return result
     if client is None and not api_key:
         result["aiProblems"].append("AI 키 없음 — 규칙 문장만 사용")

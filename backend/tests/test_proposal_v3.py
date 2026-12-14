@@ -26,6 +26,10 @@ import proposal_facts as pf  # noqa: E402
 import proposal_v3 as pv  # noqa: E402
 from proposal_fixture import bundle  # noqa: E402
 
+# 순위를 못 잰 제안서의 AI 문장 — 기본은 「규칙 문장만」이다(7차 · 2026-12-15). 이 파일의 거르기 시험(validate · rank_state_said ·
+# generate)은 「거르기」(filter)로 켜 놓고 돌린다. 기본값은 L2(6차 · 7차) 줄에서 _copy_mode(None, …) 로 따로 본다.
+os.environ[pc.RANK_UNKNOWN_COPY_ENV] = "filter"
+
 passed = failed = 0
 
 
@@ -409,12 +413,25 @@ CLEAN6 = ["가격은 네이버 쇼핑 평균보다 낮습니다.", "'커피원�
 dropped6 = [t for t in CLEAN6 if pc.rank_state_said(pc.keyword_fit.nospace(t))]
 ok(dropped6 == [], "L2(6차): 가격 · 검색 수요 · 리뷰 · 상세페이지 얘기는 살린다: %s" % dropped6)
 # 선언한 한계 — 주제어도 「어디서」 낱말도 없는 돌려 말하기는 낱말 목록으로 거르지 못한다(조건 글에 적은 그대로).
-# 그 길까지 닫는 방법은 하나다 — 순위를 못 잰 제안서에 AI 문장을 쓰지 않는 것(PROPOSAL_RANK_UNKNOWN_COPY=rules).
+# 그 길까지 닫는 방법은 하나다 — 순위를 못 잰 제안서에 AI 문장을 쓰지 않는 것. 7차부터 그것이 기본이다(아래 스위치 시험).
 LIMIT6 = ["고객이 '곰탕'을 찾으면 이 상품이 바로 나옵니다.", "이 상품은 경쟁 상품보다 뒤에 있습니다.", "스크롤을 한참 내려야 이 상품을 만날 수 있습니다.",
           "이 키워드에서 이 상품은 열세입니다."]
 ok(not any(pc.rank_state_said(pc.keyword_fit.nospace(t)) for t in LIMIT6)
    and all("voc.killer" in pc.validate({"voc.killer": t}, f)[0] for t in LIMIT6),
-   "L2(6차 · 선언한 한계): 목록 밖의 돌려 말하기는 기본 설정에서 걸러지지 않는다 — 이 줄이 깨지면 조건 글의 한계 문장도 함께 고친다")
+   "L2(6차 · 선언한 한계): 목록 밖의 돌려 말하기는 「거르기」 설정에서 걸러지지 않는다 — 이 줄이 깨지면 조건 글의 한계 문장도 함께 고친다")
+# ── L2(7차) — 독립 확인 6차: 「네이버 쇼핑(example.test)에서 이 상품이 잘 보입니다.」가 주소의 점에서 문장이 갈려 지나갔다.
+#    글은 공백을 뗀 뒤라 마침표가 문장 끝인지 알 수 없다 → 「어디서 + 나온다/밀린다」 짝은 문장을 나누지 않고 **칸 전체**에서 본다.
+SAID7 = ["네이버 쇼핑(example.test)에서 이 상품이 잘 보입니다.", "네이버 쇼핑 ver.2 화면에서 이 상품이 잘 보입니다.", "쇼핑 탭(m.shop)에서는 경쟁 상품에 밀려 있습니다.",
+         "네이버 쇼핑! 여기서 이 상품이 잘 보입니다.", "쇼핑 고객이 많습니다. 이 상품이 잘 보입니다.", "네이버 쇼핑 평점 4.8 상품인데 뒤쪽에 있습니다.",
+         "검색어 'a.b'를 넣으면 이 상품이 바로 나옵니다.", "포털(naver.com)에서 이 상품을 찾기 어렵습니다."]
+leaked7 = [t for t in SAID7 if not pc.rank_state_said(pc.keyword_fit.nospace(t))]
+ok(leaked7 == [] and all(dict(pc.validate({"voc.killer": t}, f)[1]).get("voc.killer") == "순위 언급" for t in SAID7[:1]),
+   "L2(7차): 「어디서 + 나온다/밀린다」는 사이에 주소·소수점·느낌표·마침표가 있어도 버린다(문장을 나누지 않는다): %s" % leaked7)
+ok(not [t for t in CLEAN6 + CLEAN5 if pc.rank_state_said(pc.keyword_fit.nospace(t))],
+   "L2(7차): 칸 전체에서 봐도 가격 · 검색 수요 · 리뷰 · 상세페이지 얘기는 살린다")
+# 대가 — 한 칸에 「쇼핑」과 「돋보입니다」가 다른 문장으로 들어 있어도 그 칸은 규칙 문장으로 돌아간다(문장을 나누지 않으므로).
+ok(pc.rank_state_said(pc.keyword_fit.nospace("가격은 네이버 쇼핑 평균보다 낮습니다. 리뷰에서는 포장이 돋보입니다.")),
+   "L2(7차 · 대가): 한 칸 안의 다른 문장에 있어도 「어디서」와 「돋보인다」가 함께 있으면 그 칸은 버린다")
 
 
 class _CountClient(_FakeClient):
@@ -446,25 +463,33 @@ def _copy_mode(val, fn):
 _ai6 = dict({"voc.killer": LIMIT6[0], "summary.problem": LIMIT6[1], "market.killer": LIMIT6[2], "diag.situation": LIMIT6[3]},
             **{"voc.hook1.use": "리뷰가 말하는 장점을 광고 문구로 옮깁니다."})
 _txt6 = _json.dumps(_ai6, ensure_ascii=False)
-ok(all(_copy_mode(v, pc.rank_unknown_rules_only) for v in ("rules", " RULES ", "rule", "template", "off"))
-   and not any(_copy_mode(v, pc.rank_unknown_rules_only) for v in (None, "", "filter", "on", "true", "abc")),
-   "L2(6차): 스위치 값 — rules(· rule · template · off)만 「규칙 문장만」이고, 없거나 다른 값은 기본(거르기)이다")
-_cl6 = _CountClient(_txt6)
-_gen6 = _copy_mode("rules", lambda: pc.generate(f, client=_cl6))
-ok(_cl6.calls == 0 and _gen6["copy"] == c and _gen6["source"]["ai"] == [] and _gen6["source"]["template"] == sorted(c)
-   and any("규칙 문장만" in p for p in _gen6["aiProblems"]),
-   "L2(6차): 「규칙 문장만」으로 두면 순위를 못 잰 제안서는 AI 를 부르지 않고 규칙 문장 그대로 나간다(돌려 말하기가 샐 길이 없다)")
-_v6 = _copy_mode("rules", lambda: pc.validate(_ai6, f))
-ok(_v6[0] == {} and sorted(k for k, _ in _v6[1]) == sorted(_ai6) and all(why == "순위 미확인 — 규칙 문장만" for _, why in _v6[1]),
-   "L2(6차): 「규칙 문장만」이면 검사도 모든 칸을 버린다(AI 결과가 다른 길로 들어와도)")
-_cl6k = _CountClient(_json.dumps({"voc.killer": "리뷰가 말하는 장점을 광고 문구로 옮깁니다."}, ensure_ascii=False))
-_gen6k = _copy_mode("rules", lambda: pc.generate(fr, client=_cl6k))
-ok(_cl6k.calls == 1 and _gen6k["source"]["ai"] == ["voc.killer"],
-   "L2(6차): 「규칙 문장만」이어도 순위를 잰 제안서는 종전대로 AI 가 다듬는다")
+_RULES7 = (None, "", "  ", "rules", " RULES ", "rule", "template", "off", "true", "abc", "filters", "no-filter")
+_FILTER7 = ("filter", " FILTER ", "Filter", "ai", "on")
+ok(all(_copy_mode(v, pc.rank_unknown_rules_only) for v in _RULES7) and not any(_copy_mode(v, pc.rank_unknown_rules_only) for v in _FILTER7),
+   "L2(7차): 스위치 값 — 없거나 모르는 값은 「규칙 문장만」(기본)이고, filter(· ai · on)일 때만 AI 문장을 걸러 쓴다")
+for _mode in (None, "rules", "abc"):
+    _cl6 = _CountClient(_txt6)
+    _gen6 = _copy_mode(_mode, lambda: pc.generate(f, client=_cl6))
+    ok(_cl6.calls == 0 and _gen6["copy"] == c and _gen6["source"]["ai"] == [] and _gen6["source"]["template"] == sorted(c)
+       and any("규칙 문장만" in p for p in _gen6["aiProblems"]),
+       "L2(7차): 기본(· rules · 모르는 값)에서는 순위를 못 잰 제안서에 AI 를 부르지 않고 규칙 문장 그대로 나간다(돌려 말하기가 샐 길이 없다): %r" % (_mode,))
+    _v6 = _copy_mode(_mode, lambda: pc.validate(_ai6, f))
+    ok(_v6[0] == {} and sorted(k for k, _ in _v6[1]) == sorted(_ai6) and all(why == "순위 미확인 — 규칙 문장만" for _, why in _v6[1]),
+       "L2(7차): 기본에서는 검사도 모든 칸을 버린다(AI 결과가 다른 길로 들어와도): %r" % (_mode,))
+    _cl6k = _CountClient(_json.dumps({"voc.killer": "리뷰가 말하는 장점을 광고 문구로 옮깁니다."}, ensure_ascii=False))
+    _gen6k = _copy_mode(_mode, lambda: pc.generate(fr, client=_cl6k))
+    ok(_cl6k.calls == 1 and _gen6k["source"]["ai"] == ["voc.killer"],
+       "L2(7차): 기본이어도 순위를 잰 제안서는 종전대로 AI 가 다듬는다: %r" % (_mode,))
+# 인계 경로(enrich)에서도 같다 — 기본에서는 AI 호출 0 · 38칸이 규칙 문장 그대로.
+_cl7e = _CountClient(_txt6)
+_e7 = _copy_mode(None, lambda: pv.enrich(bundle(), client=_cl7e, fetch={}))
+ok(_e7["facts"]["rank"]["status"] == "미확인" and _cl7e.calls == 0 and _e7["copy"] == pc.template(_e7["facts"])
+   and _e7["copyMeta"]["source"]["ai"] == [] and len(_e7["copy"]) == 38,
+   "L2(7차): 인계 경로(enrich) — 기본 설정에서 순위 미확인 제안서는 AI 호출 0 · 38칸 모두 규칙 문장")
 _cl6f = _CountClient(_txt6)
-_gen6f = _copy_mode(None, lambda: pc.generate(f, client=_cl6f))
+_gen6f = _copy_mode("filter", lambda: pc.generate(f, client=_cl6f))
 ok(_cl6f.calls == 1 and "voc.hook1.use" in _gen6f["source"]["ai"],
-   "L2(6차): 기본 설정(거르기)에서는 종전대로 AI 문장을 쓰고 거른다")
+   "L2(7차): 「거르기」(filter)로 켜면 종전대로 AI 문장을 쓰고 거른다")
 ok(dict(pc.validate({"voc.killer": "고객이 우리 상품을 찾지 못하고 있습니다."}, f)[1]).get("voc.killer") == "순위 언급"
    and "voc.hook2.t" in pc.validate({"voc.hook2.t": "눈에 띄는 향, 찾지 못했던 맛"}, f)[0],
    "L2(3차): voc.killer 는 리뷰 인용 칸이 아니다 — 인용 예외는 voc.hook* 만")
@@ -486,6 +511,10 @@ cn = pc.template(fn)
 ok("상품명 앞" not in cn["summary.problem"] and not any("상품명 앞부분에" in cn["data.gap%d" % i] for i in (1, 2, 3)), "상품명 모름 — 「없다」 문장 없음")
 ok(dict(pc.validate({"data.gap1": "상품명 앞부분에 검색량이 큰 '커피원두'가 포함되어 있지 않습니다"}, fn)[1]).get("data.gap1") == "상품명 단정",
    "상품명 모름 — AI 가 「없다」고 쓰면 버린다")
+ok(all(dict(pc.validate({"data.gap1": t}, fn)[1]).get("data.gap1") == "상품명 단정"
+       for t in ("상품명(example.test 기준)에 '커피원두'가 포함되어 있지 않습니다", "상품명 ver.2 에는 핵심 키워드가 빠져 있습니다"))
+   and "data.gap1" in pc.validate({"data.gap1": "상세페이지에 스펙 표가 없습니다"}, fn)[0],
+   "L2(7차): 상품명 단정도 문장을 나누지 않고 본다(사이에 주소의 점이 있어도 버린다 · 상품명 얘기가 아니면 살린다)")
 nn["htmlDetail"]["productName"] = "블렌드원두 1kg 당일로스팅 커피"
 fn2 = pf.build(nn)
 ok(fn2["product"]["name"] == "블렌드원두 1kg 당일로스팅 커피" and fn2["keywords"]["targetsMissingInName"] == ["커피원두"],
@@ -578,8 +607,10 @@ _FANS_READ = [
     (_spot("관심고객수&nbsp;12,345"), 12345), (_spot("관심고객수 12345"), 12345), (_spot("관심고객수 0"), 0),
     (_spot("관심고객수 1,234,567"), 1234567), (_spot("관심고객수 1,234명"), 1234), (_spot("관심고객수 <!-- -->1,234<!-- -->명"), 1234),
     (_spot("\n  관심고객수\n  7\n"), 7), (_spot("관심고객수 7").upper(), 7),
-    (_spot("관심고객수 7", after=_btn("<span>도움말</span>", icon="")), 7), (_spot("관심고객수 7", after=_btn("도움말", icon="")), 7),
-    (_spot("관심고객수 7", after="\n <div>\n  <button>\n   <span> 도움말 </span></button></div>"), 7),
+    (_spot("관심고객수 7", after="\n <div>\n  <button>\n   " + _ICON + "\n   <span> 도움말 </span>\n  </button></div>"), 7),
+    (_spot("관심고객수 7", after=_btn(icon="<svg><circle/><path/><rect/></svg>")), 7), (_spot("관심고객수 7", after=_btn(icon="<svg></svg>")), 7),
+    (_spot("관심고<!-- -->객수 1,234,567"), 1234567), (_spot("관<!--a-->심고객수<!--b--> 7"), 7),        # 독립 확인 6차 — 라벨 한가운데 든 주석
+    (_spot("관심고객수 1&#44;234"), 1234), (_spot("&#44288;심고객수 7"), 7),                               # 문자 참조는 푼다
     (_spot("관심고객수 5") + _spot("관심고객수 5", parent="li", page="<ul>%s</ul>"), 5),                             # 두 번 나오고 값이 같다
     ('<html><body><img src="a.png"><br><input type="hidden" value="1"><div><span>관심고객수 7</span>' + _BTN + "</div></body></html>", 7),   # 빈 태그는 조상이 아니다
     ('<div data-x="a>b" title="관심고객수 9"><span data-y=\'<b>\'>관심고객수 7</span>' + _BTN + "</div>", 7),                              # 속성 값은 글이 아니다
@@ -616,7 +647,7 @@ _FANS_RUNON = ["<span>만</span>" + _BTN,                                       
                _btn("공유하기"), _btn(""), "<div><button></button></div>도움말", "<div><button></button><span>도움말</span></div>",
                _btn("<script>도움말</script>만"), _btn("<template>도움말</template>"), _btn("<span>도움</span><span>말</span>")]
 ok(all(_fans(_spot("관심고객수 1", after=x)) is None for x in _FANS_RUNON),
-   "L5: 글 다음에 바로 div · button 이 열리고 그 단추 안의 첫 글이 「도움말」이 아니면 읽지 않는다: %s"
+   "L5: 글 다음에 바로 div · button 이 열리고 그 단추가 「도움말」 단추가 아니면 읽지 않는다: %s"
    % [x[:60] for x in _FANS_RUNON if _fans(_spot("관심고객수 1", after=x)) is not None])
 _FANS_ELSEWHERE = [_spot("관심고객수 7", holder=h) for h in ("p", "div", "b", "a", "em", "strong", "td", "dd", "li", "del", "s", "label", "option")] + [
     _spot("관심고객수 7", parent=p_) for p_ in ("p", "td", "span", "a", "section", "dd", "ul", "b", "del", "form", "label", "button")] + [
@@ -639,6 +670,46 @@ _FANS_ELSEWHERE = [_spot("관심고객수 7", holder=h) for h in ("p", "div", "b
 ok(all(_fans(h) is None for h in _FANS_ELSEWHERE),
    "L5: 다른 태그 · 다른 칸 · 다른 조상 · 속성/주석/스크립트 속 · 값이 서로 다른 것은 읽지 않는다: %s" % [h[:100] for h in _FANS_ELSEWHERE if _fans(h) is not None])
 ok(_fans("<div><span/>관심고객수 7</span>" + _BTN + "</div>") == 7, "L5: 「<span/>」는 브라우저처럼 열린 span 으로 본다")
+# L5(7차) — 독립 확인 6차: 단추 안의 그림 설명(<desc>도움말</desc>)을 단추 글로 읽었다(화면에 보이는 글은 「구매하기」).
+#   단추 안은 운영에서 본 모양 그대로여야 한다 — 그림(svg · 도형 태그만 · 글 없음) → span 하나(보이는 글 하나) → 단추 닫힘.
+_FANS_BUTTON7 = [
+    _btn('<span>구매하기</span>', icon="<svg><desc>도움말</desc></svg>"),               # 독립 확인 6차 — 456명이 실리던 것
+    _btn('<span>구매하기</span>', icon="<svg><title>도움말</title><circle></circle></svg>"), _btn('<span>구매하기</span>', icon="<svg><text>도움말</text></svg>"),
+    _btn('<span>도움말</span>', icon="<svg><desc>x</desc></svg>"), _btn('<span>도움말</span>', icon="<svg>도움말</svg>"),
+    _btn('<span>도움말</span>', icon="<svg><g><circle></circle></g></svg>"),               # 운영에 없는 도형 태그
+    _btn("<span>도움말</span>", icon=""), _btn("도움말", icon=""), _btn("도움말"), _btn("<b>도움말</b>"), _btn("<span><i>도움말</i></span>"),
+    _btn("<span>도움말</span><span>구매하기</span>"), _btn("<span>도움</span><span>말</span>"), _btn("<span>도움말</span>구매하기"),
+    _btn("구매하기<span>도움말</span>"), _btn("<span>도움말 구매하기</span>"), _btn("<span>구매하기</span>"), _btn("<span></span>"), _btn(""),
+    _btn("<span>도움말</span>", icon=_ICON + _ICON), _btn("<span>도움말</span>" + _ICON, icon=""), _btn("<span>도움말</span><img src='a.png'>"),
+    _btn("<span hidden>도움말</span>"), _btn('<span hidden="">도움말</span>'), _btn("<span>도움말</span>").replace("<button", "<button hidden"),
+    _btn("<span>도움말</span>").replace('<div class="N">', '<div class="N" hidden>'), _btn("<span>도움<!-- -->말</span><script>x</script>"),
+    _btn("<span>도움말</span>", icon="<svg>" + "<path></path>" * 40 + "</svg>"),          # 단추가 닫힐 때까지 너무 멀다
+]
+ok(all(_fans(_spot("관심고객수 456", after=x)) is None for x in _FANS_BUTTON7),
+   "L5(7차): 단추 안이 운영 모양(그림 → span 하나 → 「도움말」)이 아니면 읽지 않는다: %s"
+   % [x[:80] for x in _FANS_BUTTON7 if _fans(_spot("관심고객수 456", after=x)) is not None])
+# 단추를 감싼 것이 div 가 아니거나 · 단추가 아닌 다른 태그면 그 자리가 아니다(안의 모양이 같아도).
+_INNER7 = _ICON + '<span class="blind">도움말</span>'
+_FANS_WRAP7 = ["<p><button>" + _INNER7 + "</button></p>", "<span><button>" + _INNER7 + "</button></span>", "<section><button>" + _INNER7 + "</button></section>",
+               "<li><button>" + _INNER7 + "</button></li>", "<div><a href='#'>" + _INNER7 + "</a></div>", "<div><a href='#'>" + _INNER7 + "</button></a></div>",
+               "<div><label>" + _INNER7 + "</button></label></div>", "<button><button>" + _INNER7 + "</button></button>", "<div><div>" + _INNER7 + "</button></div></div>",
+               "<button>" + _INNER7 + "</button>", "<div><i></i><button>" + _INNER7 + "</button></div>", "<div>알림 <button>" + _INNER7 + "</button></div>"]
+ok(all(_fans(_spot("관심고객수 456", after=x)) is None for x in _FANS_WRAP7),
+   "L5(7차): 단추를 감싼 태그가 div 가 아니거나 단추가 아니면 읽지 않는다(안의 모양이 같아도): %s"
+   % [x[:60] for x in _FANS_WRAP7 if _fans(_spot("관심고객수 456", after=x)) is not None])
+ok(_fans(_spot("관심고객수 7", after=_btn("<span>도움<!-- -->말</span>"))) == 7 and _fans(_spot("관심고객수 7", after=_btn("<span>\n 도움말\n</span>"))) == 7,
+   "L5(7차): 단추 글도 파서가 준 글로 본다(주석은 걷고 · 앞뒤 공백은 뗀다)")
+_FANS_HIDDEN7 = [_spot("관심고객수 7").replace('<span class="b"', '<span hidden class="b"'), _spot("관심고객수 7").replace('<div class="a"', '<div class="a" hidden'),
+                 _spot("관심고객수 7").replace("<body><div>", "<body><div hidden>"), _spot("관심고객수 7").replace("<body>", "<body hidden=hidden>"),
+                 _spot("관심고객수 7").replace("<html>", "<html hidden>")]
+ok(all(_fans(h) is None for h in _FANS_HIDDEN7) and _fans(_spot("관심고객수 7").replace("<body><div>", '<body><div aria-hidden="true" data-hidden="1">')) == 7,
+   "L5(7차): hidden 속성이 붙은 태그 안의 글은 읽지 않는다(이름만 비슷한 속성은 상관없다): %s" % [h[:80] for h in _FANS_HIDDEN7 if _fans(h) is not None])
+ok(_fans(_spot("관심고객수 １２３")) is None and _fans(_spot("관심고객수 1２3")) is None and _fans(_spot("관심고객수 ١٢٣")) is None
+   and _fans(_spot("관심고" + _ZW + "객수 7")) is None and _fans(_spot("관심고&#8203;객수 7")) is None,
+   "L5(7차): 숫자는 0~9 만 읽는다 · 안 보이는 글자가 라벨에 끼면 읽지 않는다(선언)")
+ok(_fans("<p>" + "가" * 5000 + "</p>") is None and _fans("<div><span>관심 고객 수 7</span>" + _BTN + "</div>") is None
+   and _fans("<div><span>관심고객 7</span>" + _BTN + "</div>") is None,
+   "L5(7차): 미리 거르지 않고 파서가 준 글로만 본다(라벨이 「관심고객수」 그대로가 아니면 None)")
 ok(_fans("x" * (de.MAX_HTML_CHARS + 1) + _spot("관심고객수 7")) is None and _fans("<p>" + "가" * 300000 + "</p>" + _spot("관심고객수 7")) == 7,
    "L5: 너무 큰 HTML 은 읽지 않는다")
 ok(de.product_name('<meta property="og:title" content="[예시] 한우 곰탕 500g &amp; 3팩 : 예시상점">') == "[예시] 한우 곰탕 500g & 3팩", "상품명 — og:title 앞부분")
@@ -819,6 +890,18 @@ ok(pf._seo_advice_kind("경쟁 상품 대비 가격이 20% 높습니다. 가격 
    and pf._seo_advice_kind("경쟁 상품 대비 가격이 많이 높습니다. 가격 조정을 검토하세요.") is None
    and pf._seo_advice_kind("경쟁 상품 대비 가격이 35% 높습니다. 가격 조정을 검토하세요. 현재 3위입니다.") is None,
    "L6(5차): 가격 문장은 숫자만 바뀐다(뒤에 글이 붙으면 서버 문장이 아니다)")
+# L6(7차) — 독립 확인 6차: 서버는 int((price_ratio-1)*100) 을 적는다(price_ratio > 1.2). 0~9 만 쓴 20 이상의 정수이고 위쪽 끝은 없다.
+_PRICE7 = "경쟁 상품 대비 가격이 %s%% 높습니다. 가격 조정을 검토하세요."
+_PRICE7_OK = ["20", "21", "35", "99", "100", "999999", "1000900", "12345678901"]       # 1000900 — 내 가격 10,010,000원 · 평균 1,000원
+_PRICE7_NO = ["035", "３５", "0", "5", "19", "00", "020", "1,000", "35.5", "-35", "+35", "3 5", "٣٥", "३५", "35 ", "", "삼십오", "1e3"]
+ok(all(pf._seo_advice_kind(_PRICE7 % v) == "plain" for v in _PRICE7_OK) and not [v for v in _PRICE7_NO if pf._seo_advice_kind(_PRICE7 % v)],
+   "L6(7차): 가격 문장의 숫자는 서버가 적는 꼴만 받는다(0~9 · 0 으로 시작하지 않음 · 20 이상 · 띄어 쓰지 않음 · 위쪽 끝 없음): %s"
+   % (([v for v in _PRICE7_OK if pf._seo_advice_kind(_PRICE7 % v) != "plain"], [v for v in _PRICE7_NO if pf._seo_advice_kind(_PRICE7 % v)]),))
+ok(pf._seo_advice_kind(_PRICE7 % " 35") == "plain", "L6(7차): 낱말 사이 띄어쓰기만 다른 것은 서버 문장으로 본다(숫자와 퍼센트 기호 사이 · 숫자 한가운데는 아니다)")
+_m7 = re.search(r'f"경쟁 상품 대비 가격이 \{int\(\(price_ratio-1\)\*100\)\}% 높습니다\. 가격 조정을 검토하세요\."', src_main)
+ok(_m7 is not None and "if price_ratio > 1.2 and avg_comp_price > 0:" in src_main and "price_ratio = round(my_price / avg_comp_price, 2)" in src_main
+   and int((1.21 - 1) * 100) == 20 and int((round(10010000 / 1000, 2) - 1) * 100) == 1000900,
+   "L6(7차): 서버가 가격 숫자를 만드는 식이 그대로다(바뀌면 받는 꼴도 함께 고친다) — 가장 작은 값 20 · 예 1000900")
 # 서버가 만들지 않는 문장은 뜻이 무엇이든 싣지 않는다 — 순위를 말하든 · 뜻을 뒤집든 · 순위와 상관없든. 「순위 없이 계산」 표시도 붙이지 않는다.
 OTHER = ["40위 내 미노출이 아닙니다. 상품명을 점검하세요.",                    # 독립 확인 5차 — 「미노출」 뒤에 뜻을 뒤집는 말
          "구매 페이지에 상품명과 교환 기한을 안내하세요.",                       # 독립 확인 5차 — 순위 얘기가 아닌 조언(서버 문장이 아니다)

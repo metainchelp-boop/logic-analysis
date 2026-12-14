@@ -140,6 +140,11 @@ def nospace(s) -> str:
     return re.sub(r"\s+", "", _nfc(str(s or ""))).lower()
 
 
+def _nfkc(s):
+    """글자 폭·모양만 다른 글자를 한 가지로 — 전각 숫자 '２' → '2' · '㎝' → 'cm'. 분량·치수를 읽는 자리에서만 쓴다."""
+    return unicodedata.normalize("NFKC", s) if isinstance(s, str) else s
+
+
 def strip_modifiers(k) -> str:
     """공백·범용 수식어·숫자+단위('20kg', '10개입')를 떼어 핵심 글자만 남긴다."""
     s = nospace(k)
@@ -442,18 +447,38 @@ def _is_food(product: dict):
 
 
 #: 도구·그릇 말 바로 앞에 오면 「분량」을 세는 말이다 — '곰탕한그릇' · '떡볶이2컵' · '모둠회한접시'는 먹는 것이다(그릇이 아니다).
-_SERVING_COUNT_RX = re.compile(r"(?:[한두세네몇반]|[0-9]|인분)$")
+#: 숫자는 한두 자리만 분량으로 본다('2컵' · '0.5컵' · '1/2컵') — 세 자리 넘는 숫자는 재질·규격 번호다('스텐 304 냄비').
+#: 길이·부피 단위가 붙은 치수('20cm 냄비' · '500ml 컵')는 그릇의 크기라 분량이 아니고, 무게('300g 컵')와 '인분'은 담긴 것의 양이라 분량이다.
+#: 글자 폭이 다른 숫자('２')는 보기 전에 한 가지로 바꾼다(_nfkc) — 꾸밈말 떼기(_UNIT_RX)는 두 숫자를 똑같이 떼므로 여기서도 똑같이 읽어야 한다.
+#: 한계 — 이 목록 밖의 세는 말('열 그릇' · '스무 컵')은 분량으로 읽지 못한다. 그때도 분류가 먹는 것으로 확인되면 통과하지 않는다(_is_food).
+_SERVING_COUNT_RX = re.compile(r"(?:[한두세네몇반]|다섯|여섯|일곱|여덟|아홉|여러|두어|서너|너덧|너댓|(?<![0-9])[0-9]{1,2}|[0-9](?:kg|g)|인분)$")
 
 
 def _ends_with_tool(base: str) -> bool:
     """메인 키워드가 도구·그릇 말(NONFOOD_HEADS)로 끝나는가 — 그 말 앞이 분량을 세는 말이면 아니다('국밥한그릇').
 
     세는 말처럼 보이기만 해도 도구로 보지 않는다('만두그릇'의 '두') — 통과시키지 않는 쪽이 안전하다."""
+    base = _nfkc(base)
     for head in NONFOOD_HEADS:
         if base.endswith(head):
             stem = base[:-len(head)]
             if not (stem and _SERVING_COUNT_RX.search(stem)):
                 return True
+    return False
+
+
+def _serving_before_tool(word: str) -> bool:
+    """도구·그릇 말 **바로 앞**에 분량을 세는 말이 있는가 — 낱말 어디에 있든 본다('떡볶이2컵세트' · '국밥한그릇포장').
+
+    꾸밈말을 떼기 전 키워드에 쓴다 — 숫자는 꾸밈말로 떨어져 나가 메인 키워드에는 남지 않는다('떡볶이 2컵' → '떡볶이컵').
+    도구 말 **뒤**에 붙은 치수·개수('스텐 냄비 20cm' · '냄비 2개')는 분량이 아니다(독립 확인 6차 L3 — 끝이 도구 말인지만 보다가 치수를 뒤에 쓴 냄비를 놓쳤다)."""
+    word = _nfkc(word)
+    for head in NONFOOD_HEADS:
+        i = word.find(head)
+        while i >= 0:
+            if i and _SERVING_COUNT_RX.search(word[:i]):
+                return True
+            i = word.find(head, i + 1)
     return False
 
 
@@ -472,13 +497,12 @@ def _front_noodle_is_dish(product: dict, main: str, raw: str = "") -> bool:
         return False
     if _is_food(product):
         return True
-    # 꾸밈말을 뗀 말(main)과 떼기 전 말(raw) 둘 다 도구 말로 끝나야 한다 — 숫자는 꾸밈말로 떨어져 나가므로('떡볶이2컵' → '떡볶이컵')
-    # 분량을 세는 말은 떼기 전 말에서 본다.
-    for word in (main, nospace(raw) or main):
-        base = word[:-2] if word.endswith("세트") and len(word) > 2 else word
-        if not _ends_with_tool(base):
-            return True
-    return False
+    # 꾸밈말을 뗀 말(main)이 도구 말로 끝나야 하고, 떼기 전 말(raw)의 도구 말 앞에 분량을 세는 말이 없어야 한다 —
+    # 숫자는 꾸밈말로 떨어져 나가므로('떡볶이2컵' → '떡볶이컵') 분량은 떼기 전 말에서 본다. 글자 폭이 다른 숫자도 같게 읽는다('２컵').
+    base = main[:-2] if main.endswith("세트") and len(main) > 2 else main
+    if not _ends_with_tool(base):
+        return True
+    return _serving_before_tool(nospace(raw))
 
 
 def _noodle_word(piece: str, after: bool, front_is_dish: bool = False) -> str:

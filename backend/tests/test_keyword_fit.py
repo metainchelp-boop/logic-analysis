@@ -490,6 +490,31 @@ ok(all(kf.other_item_with_main(c, {"name": m}, m) is None for m, c in TOOLS6),
 ok(kf._ends_with_tool("냄비") and kf._ends_with_tool("양수냄비") and not kf._ends_with_tool("국밥한그릇") and not kf._ends_with_tool("만두그릇")
    and not kf._ends_with_tool("치즈볼") and not kf._ends_with_tool("밀키트"),
    "L3(6차): 세는 말처럼 보이기만 해도 도구로 보지 않는다('만두그릇' — 통과시키지 않는 쪽)")
+# L3(7차) — 독립 확인 6차: 글자 폭만 다른 숫자('２컵')는 분량으로 읽지 못해 통과시켰고, 치수를 뒤에 쓴 냄비('스텐 냄비 20cm')는 도구로 읽지 못해 뺐다.
+#   분량은 「도구 말 바로 앞」의 세는 말로만 읽는다(글자 폭이 달라도 같게) · 도구 말 뒤에 붙은 치수·개수는 분량이 아니다.
+SERVING7 = [("떡볶이 ２컵 세트", "라면떡볶이２컵세트"), ("떡볶이 2컵 세트", "라면떡볶이2컵세트"), ("떡볶이 ２컵 세트", "라면 떡볶이 ２컵 세트"),
+            ("떡볶이 ②컵", "라면떡볶이②컵"), ("떡볶이 다섯 컵", "라면떡볶이다섯컵"), ("국밥 여러 그릇", "우동국밥여러그릇"), ("떡볶이 10컵", "라면떡볶이10컵"),
+            ("국밥 한 그릇 포장", "우동국밥한그릇포장"), ("떡볶이 ２인분 컵", "라면떡볶이２인분컵"), ("18 냄비", "라면18냄비"),
+            ("떡볶이 0.5컵", "라면떡볶이0.5컵"), ("떡볶이 1/2컵", "라면떡볶이1/2컵"), ("떡볶이 300g 컵", "라면떡볶이300g컵"), ("떡볶이 ３００ｇ 컵", "라면떡볶이３００ｇ컵"),
+            ("국밥 두어 그릇", "우동국밥두어그릇"), ("국밥 서너 그릇", "우동국밥서너그릇")]
+ok(all(kf.other_item_with_main(c, {"name": m}, m) == "other_form" for m, c in SERVING7),
+   "L3(7차): 도구 말 바로 앞의 분량은 글자 폭이 달라도 · 우리말 수여도 분량으로 읽는다: %s"
+   % [(m, c) for m, c in SERVING7 if kf.other_item_with_main(c, {"name": m}, m) != "other_form"])
+TOOLS7 = [("스텐 냄비 20cm", "라면스텐냄비20cm"), ("스텐 냄비 20cm", "라면용 스텐 냄비 20cm"), ("스텐 냄비 20cm", "라면스텐냄비"), ("20cm 스텐 냄비", "라면20cm스텐냄비"),
+          ("스텐 냄비 ２０cm", "라면스텐냄비"), ("스텐 냄비 2개", "라면스텐냄비"), ("스텐 냄비 2개 세트", "라면스텐냄비"), ("스텐 304 냄비", "라면냄비"),
+          ("머그컵 350ml 4개", "라면머그컵"), ("국수 그릇 5p", "칼국수국수그릇")]
+ok(all(kf.other_item_with_main(c, {"name": m}, m) is None for m, c in TOOLS7),
+   "L3(7차): 도구 말 뒤에 붙은 치수·개수 · 세 자리 규격 번호는 분량이 아니다(치수를 앞에 쓰든 뒤에 쓰든 같다): %s"
+   % [(m, c) for m, c in TOOLS7 if kf.other_item_with_main(c, {"name": m}, m) is not None])
+ok(kf._serving_before_tool("떡볶이2컵세트") and kf._serving_before_tool("국밥한그릇포장") and kf._serving_before_tool("떡볶이２컵")
+   and not kf._serving_before_tool("스텐냄비20cm") and not kf._serving_before_tool("스텐304냄비") and not kf._serving_before_tool("20cm냄비")
+   and not kf._serving_before_tool("냄비") and not kf._serving_before_tool("") and not kf._serving_before_tool("500ml컵")
+   and kf._serving_before_tool("떡볶이0.5컵") and kf._serving_before_tool("떡볶이300g컵") and not kf._serving_before_tool("머그컵350ml4개"),
+   "L3(7차): 분량은 도구 말 바로 앞의 세는 말(한두 자리 수 · 우리말 수 · 무게 · 인분)일 때만이다(길이·부피 치수는 그릇 크기)")
+# 선언한 한계 — 목록 밖의 세는 말은 분량으로 읽지 못한다. 분류가 먹는 것으로 확인되면 그때도 통과하지 않는다.
+ok(kf.other_item_with_main("우동국밥열그릇", {"name": "국밥 열 그릇"}, "국밥 열 그릇") is None
+   and kf.other_item_with_main("우동국밥열그릇", {"name": "국밥 열 그릇", "category": "식품 > 간편조리식품 > 국"}, "국밥 열 그릇") == "other_form",
+   "L3(7차 · 선언한 한계): 목록 밖의 세는 말('열 그릇')은 분류가 없으면 통과한다 — 이 줄이 깨지면 조건 글의 한계 문장도 함께 고친다")
 
 print(f"keyword_fit: {passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

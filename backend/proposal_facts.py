@@ -508,7 +508,10 @@ SEO_SHORT_NAME_LEN = 15
 #: 「상품명에 '분석 키워드' 키워드를 포함시키세요.」 — 따옴표 안은 **이 분석의 키워드**여야 한다(키워드에 따옴표·「노출」이 들어 있어도 된다).
 SEO_KEYWORD_ADVICE = ("상품명에 '", "' 키워드를 포함시키세요.")
 #: 「경쟁 상품 대비 가격이 35% 높습니다. 가격 조정을 검토하세요.」 — 숫자만 바뀐다.
-_SEO_PRICE_ADVICE_RX = re.compile(r"^경쟁상품대비가격이\d{1,6}%높습니다\.가격조정을검토하세요\.$")
+#: 서버는 ``int((price_ratio-1)*100)`` 을 그대로 적는다(main.py — price_ratio > 1.2 일 때만). 그래서 숫자는
+#:   · 0~9 만 쓴 정수다(전각 숫자 「３５」·쉼표 없음) · 0 으로 시작하지 않는다(「035」 없음)
+#:   · 20 이상이다(1.21 배 → 20 · 「0%」「5%」는 서버가 만들지 않는다) · 위쪽 끝은 없다(내 가격이 평균의 만 배면 일곱 자리가 나온다).
+_SEO_PRICE_ADVICE_RX = re.compile(r"경쟁상품대비가격이([2-9][0-9]|[1-9][0-9]{2,})%높습니다\.가격조정을검토하세요\.")
 _SEO_ADVICE = frozenset(nospace(x) for x in SEO_ADVICE)
 
 
@@ -522,8 +525,11 @@ def _seo_advice_kind(text, keyword=None):
         return "rank"
     if n == nospace(SEO_SHORT_NAME_ADVICE):
         return "short"
-    if n in _SEO_ADVICE or _SEO_PRICE_ADVICE_RX.match(n):
+    if n in _SEO_ADVICE:
         return "plain"
+    price = _SEO_PRICE_ADVICE_RX.fullmatch(n)
+    if price and (price.group(1) + "%") in str(text):
+        return "plain"                        # 숫자는 띄어 쓰지 않은 한 덩어리여야 한다(「3 5%」는 서버 글이 아니다)
     kw = nospace(keyword)
     if kw and n == nospace(SEO_KEYWORD_ADVICE[0]) + kw + nospace(SEO_KEYWORD_ADVICE[1]):
         return "plain"
