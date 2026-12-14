@@ -914,8 +914,93 @@ jobs:
                     a = len(U & full); b = len((U & part) - full); n = len(U)
                     out(f"[대상] {label} 1페이지 자료까지 쓰면 — 대상 {n}개 중 다 모음 {a}({round(a*100/max(n,1))}%) · 1페이지로 채움 {b} · 합계 {a+b}({round((a+b)*100/max(n,1))}%) · 빈 채로 {n-a-b}")
             PY
+      - name: 📊 데이터랩 보관함 · 한도 기록 (proposal_probe=quota · 읽기 전용 · 수만)
+        if: ${{ github.event.inputs.proposal_probe == 'quota' }}
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          port: ${{ secrets.VPS_PORT }}
+          command_timeout: 120s
+          script: |
+            # ⚠️ 읽기 전용(DB mode=ro · 앱 기록 읽기만). 수만 찍는다 — 키워드·업체명·보관 값은 찍지 않는다.
+            echo "== 지금 시각 · 앱 시작 시각(UTC) =="
+            date -u +%Y-%m-%dT%H:%M:%SZ
+            docker inspect -f '{{.State.StartedAt}}' logic-analysis 2>/dev/null | cut -c1-19 || echo "  (못 읽음)"
+            echo "== 앱 기록 — 날짜별(UTC) 줄 수(글자는 찍지 않는다) =="
+            docker logs --timestamps logic-analysis 2>&1 | python3 -c '
+            import sys, collections
+            pats = [("한도 소진", "데이터랩 일일 한도 소진"), ("429 재시도", " 429 "), ("데이터랩 분석 시작", "데이터랩 분석 시작"), ("제안서 인계", "POST /api/sales-bundle"), ("광고주 분석", "POST /api/advertiser/analyze")]
+            cnt = {name: collections.Counter() for name, _ in pats}
+            days = set()
+            for ln in sys.stdin:
+                d = ln[:10]
+                for name, p in pats:
+                    if p in ln:
+                        if name == "429 재시도" and "atalab" not in ln and "데이터랩" not in ln and "통합검색" not in ln:
+                            continue
+                        cnt[name][d] += 1
+                        days.add(d)
+            if not days:
+                print("  (해당 줄이 없다)")
+            for d in sorted(days):
+                print("  " + d + " · " + " · ".join(name + " " + str(cnt[name][d]) for name, _ in pats))
+            ' || echo "  (못 쟀다)"
+            docker exec -i logic-analysis python3 - <<'PY'
+            import sqlite3, time, json, collections
+            from datetime import datetime, timezone, timedelta
+            KST = timezone(timedelta(hours=9))
+            now = time.time()
+            print("== 데이터랩 공용 보관함(7일 보관) — 한국 날짜별 줄 수(열쇠·값은 찍지 않는다) ==")
+            try:
+                c = sqlite3.connect("file:/app/data/logic_data.db?mode=ro", uri=True, timeout=5)
+                rows = c.execute("SELECT k, saved_at, v FROM datalab_cache").fetchall()
+            except Exception as e:
+                print("  (보관함을 읽지 못했다: " + type(e).__name__ + ")")
+                rows = []
+            def fam(k):
+                if k.startswith("proposal-search-v1|"): return "통합검색 13개월(제안서)"
+                if k.startswith("proposal-search-days-v1|"): return "통합검색 28일(제안서)"
+                if k.startswith("proposal-search-month-v1|"): return "통합검색 한 달(추가 제안서)"
+                if k.startswith("placetrend|"): return "플레이스 추이"
+                for suf, name in (("#gender", "쇼핑 성별"), ("#age", "쇼핑 연령"), ("#trend", "쇼핑 추이"), ("#weekday", "쇼핑 요일")):
+                    if k.endswith(suf): return name
+                if "#" in k: return "쇼핑 그 밖 지표"
+                return "묶음 결과(호출 아님)"
+            per = collections.defaultdict(collections.Counter)
+            fams = collections.Counter()
+            last24 = collections.Counter()
+            quota = None
+            for k, ts, v in rows:
+                if k == "__quota_block_until__":
+                    quota = v
+                    continue
+                f = fam(k)
+                d = datetime.fromtimestamp(float(ts), KST).strftime("%m-%d")
+                per[d][f] += 1
+                fams[f] += 1
+                if now - float(ts) < 86400: last24[f] += 1
+            order = [f for f, _ in fams.most_common()]
+            print("  전체 줄 " + str(sum(fams.values())) + " · 종류별 " + " · ".join(f + " " + str(fams[f]) for f in order))
+            for d in sorted(per):
+                print("  " + d + " · 합 " + str(sum(per[d].values())) + " · " + " · ".join(f + " " + str(per[d][f]) for f in order if per[d][f]))
+            print("  최근 24시간 · 합 " + str(sum(last24.values())) + " · " + " · ".join(f + " " + str(last24[f]) for f in order if last24[f]))
+            print("  ※ 같은 열쇠를 다시 받으면 줄이 새 날짜로 옮겨 가므로, 지난 날 숫자는 그날 실제 호출보다 적게 보인다(아래로 치우친 값).")
+            print("== 한도 소진 표시(마지막으로 한도가 바닥난 날) ==")
+            if quota is None:
+                print("  표시 없음 — 보관함이 생긴 뒤 한도 소진이 기록된 적이 없다")
+            else:
+                try:
+                    until = float(json.loads(quota).get("until"))
+                    u = datetime.fromtimestamp(until, KST)
+                    state = "지금 막힘" if until > now else "지금은 풀림"
+                    print("  풀리는 시각 " + u.strftime("%Y-%m-%d %H:%M") + " KST · " + state + " (이 시각 전날이 마지막으로 바닥난 날)")
+                except Exception as e:
+                    print("  (표시를 읽지 못했다: " + type(e).__name__ + ")")
+            PY
       - name: 📑 제안서 자료 확인 (proposal_probe=해시 · 읽기 전용)
-        if: ${{ github.event.inputs.proposal_probe != '' }}
+        if: ${{ github.event.inputs.proposal_probe != '' && github.event.inputs.proposal_probe != 'quota' }}
         uses: appleboy/ssh-action@v1.0.3
         env:
           PP_HASH: ${{ github.event.inputs.proposal_probe }}
