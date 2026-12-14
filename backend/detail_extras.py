@@ -19,6 +19,8 @@
      ③ ``span`` 이 닫히면 바로 ``div`` · ``button`` 이 열리고, 그 단추 **안이 운영에서 본 모양 그대로**다 —
         그림(``svg`` — 안에는 ``circle`` · ``path`` · ``rect`` 만, 글 없음) 다음에 ``span`` 하나, 그 글이 「도움말」, 그리고 단추가 닫힌다.
         단추 안에 다른 태그나 다른 글이 하나라도 있으면 그 자리가 아니다(그림 설명 ``<desc>도움말</desc>`` 뒤에 「구매하기」가 보이는 단추 — 독립 확인 6차 L5).
+        도형 태그는 몇 개든 같고, ``<path/>`` 로 줄여 쓰든 ``<path></path>`` 로 쓰든 같다 — 그림 안에서는 둘이 같은 태그다
+        (독립 확인 7차 L5 — 토막 수를 24개로 끊어 세다가 도형 12개짜리 같은 그림을 표기에 따라 다르게 읽었다).
      ④ 조상 태그는 ``html`` · ``body`` · ``div`` · ``ul`` · ``li`` 뿐이다(운영에서 본 것 전부).
      ⑤ 글(라벨 · 단추 글)이 ``hidden`` 속성이 붙은 태그 안에 있으면 안 보이는 글이라 읽지 않는다.
    · 그 밖은 **모두 None** 이다 — 다른 태그에 든 것(``<p>`` · ``<td>`` · ``<dt>/<dd>``), 단추가 없는 것, 숫자가 태그로 나뉜 것,
@@ -27,6 +29,8 @@
      틀린 값을 싣는 것보다 비우는 것이 낫다(제안서에는 「확인하지 못했습니다」로 나간다).
    · 같은 자리가 여러 번 나오고 값이 서로 다르면 None(어느 것이 스토어 값인지 모른다).
    · 한계 — 화면 꾸밈(``style`` · ``class`` 로 거는 CSS)으로 숨긴 글은 가리지 못한다(CSS 는 읽지 않는다).
+     브라우저가 **고쳐 읽는** 표기는 따라 하지 않는다 — 닫는 태그를 빼먹은 것(``<p>`` 를 닫지 않고 ``<div>`` 를 연 것) · 잘못 겹친 태그는
+     원문에 적힌 대로 본다. 그래서 브라우저 화면은 같아도 원문 표기가 운영에서 본 것과 다르면 None 일 수 있다(틀린 값은 아니다).
      네이버가 이 자리의 태그를 바꾸면 그때부터 None 이다(틀린 값은 아니다).
 
 근거(운영 보관분 300건 실측 · 진단 가지 proposal_probe=fans · 읽기 전용 · 2026-12-15)
@@ -62,8 +66,10 @@ _FANS_BUTTON_TEXT = "도움말"
 _VOID_TAGS = frozenset(("area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"))
 #: 안의 글이 화면에 나오지 않는 태그.
 _UNSEEN_TAGS = frozenset(("script", "style", "template", "noscript", "textarea", "title", "select", "option", "datalist"))
-#: 단추가 닫힐 때까지 보는 토막 수(운영 단추는 12토막 — ``<svg><circle></circle><path></path><rect></rect></svg><span>도움말</span></button>``).
-_BUTTON_TAGS = 24
+#: 「/>」로 스스로 닫히는 것은 그림(svg) · 수식(math) 안의 태그뿐이다 — 브라우저가 그렇게 읽는다(``<svg><path/></svg>`` 의 path 는 닫힌 태그다).
+#: 그 안에서도 아래 자리부터는 다시 보통 HTML 이라 「/>」를 보지 않는다.
+_FOREIGN_ROOTS = frozenset(("svg", "math"))
+_FOREIGN_HTML_POINTS = frozenset(("foreignobject", "desc", "title", "annotation-xml"))
 
 
 class _Tokens(HTMLParser):
@@ -87,8 +93,24 @@ class _Tokens(HTMLParser):
             self.stack.append(tag)
             self.hide.append(tag in _UNSEEN_TAGS or any(name == "hidden" for name, _ in attrs))
 
+    def _foreign(self, tag):
+        """이 태그가 그림 · 수식 안의 태그인가(그 태그 자신이 svg · math 인 것 포함)."""
+        if tag in _FOREIGN_ROOTS:
+            return True
+        for t in reversed(self.stack):
+            if t in _FOREIGN_HTML_POINTS:
+                return False
+            if t in _FOREIGN_ROOTS:
+                return True
+        return False
+
     def handle_startendtag(self, tag, attrs):
-        self.handle_starttag(tag, attrs)      # 브라우저는 「/>」를 보지 않는다 — 빈 태그가 아니면 열린 채다
+        # 보통 HTML 태그의 「/>」는 브라우저가 보지 않는다 — 빈 태그가 아니면 열린 채다(``<div/>`` 는 ``<div>``).
+        # 그림 · 수식 안의 태그는 「/>」로 닫힌다 — ``<path/>`` 와 ``<path></path>`` 가 같은 토막(S · E)이 되게 한다.
+        closes = self._foreign(tag) and tag not in _VOID_TAGS
+        self.handle_starttag(tag, attrs)
+        if closes:
+            self.handle_endtag(tag)
 
     def handle_endtag(self, tag):
         self.toks.append(("E", tag, None))
@@ -111,12 +133,12 @@ def _button_text(toks, k):
 
     모양 — 그림(``svg`` · 안에는 도형 태그만 · 글 없음) → ``span`` 하나(안에는 보이는 글 하나) → 단추 닫힘.
     그 밖의 태그 · 그림 안의 글 · span 밖의 글 · 안 보이는 글 · 둘째 span 이 하나라도 있으면 None 이다(모르면 엄격한 쪽)."""
-    end = min(len(toks), k + _BUTTON_TAGS)
+    end = len(toks)
     if k >= end or toks[k][:2] != ("S", _FANS_BUTTON_ICON):
         return None
     k += 1
     while k < end and toks[k][0] in ("S", "E") and toks[k][1] in _FANS_BUTTON_SHAPES:
-        k += 1                                # 그림 안 — 도형 태그가 열리고 닫히는 것만
+        k += 1                                # 그림 안 — 도형 태그가 열리고 닫히는 것만(몇 개든 · 토막 수로 끊지 않는다)
     if k + 4 >= len(toks) or toks[k][:2] != ("E", _FANS_BUTTON_ICON) or toks[k + 1][:2] != ("S", _FANS_BUTTON_LABEL):
         return None
     kind, text, unseen = toks[k + 2]

@@ -501,8 +501,8 @@ ok(all(kf.other_item_with_main(c, {"name": m}, m) == "other_form" for m, c in SE
    "L3(7차): 도구 말 바로 앞의 분량은 글자 폭이 달라도 · 우리말 수여도 분량으로 읽는다: %s"
    % [(m, c) for m, c in SERVING7 if kf.other_item_with_main(c, {"name": m}, m) != "other_form"])
 TOOLS7 = [("스텐 냄비 20cm", "라면스텐냄비20cm"), ("스텐 냄비 20cm", "라면용 스텐 냄비 20cm"), ("스텐 냄비 20cm", "라면스텐냄비"), ("20cm 스텐 냄비", "라면20cm스텐냄비"),
-          ("스텐 냄비 ２０cm", "라면스텐냄비"), ("스텐 냄비 2개", "라면스텐냄비"), ("스텐 냄비 2개 세트", "라면스텐냄비"), ("스텐 304 냄비", "라면냄비"),
-          ("머그컵 350ml 4개", "라면머그컵"), ("국수 그릇 5p", "칼국수국수그릇")]
+          ("스텐 냄비 ２０cm", "라면스텐냄비"), ("스텐 냄비 2개", "라면스텐냄비"), ("스텐 냄비 2개 세트", "라면스텐냄비"), ("스텐 304 냄비", "라면 스텐 304 냄비"),
+          ("머그컵 350ml 4개", "라면머그컵"), ("머그컵 350ml 4개", "라면 머그컵 350ml 4개")]
 ok(all(kf.other_item_with_main(c, {"name": m}, m) is None for m, c in TOOLS7),
    "L3(7차): 도구 말 뒤에 붙은 치수·개수 · 세 자리 규격 번호는 분량이 아니다(치수를 앞에 쓰든 뒤에 쓰든 같다): %s"
    % [(m, c) for m, c in TOOLS7 if kf.other_item_with_main(c, {"name": m}, m) is not None])
@@ -515,6 +515,48 @@ ok(kf._serving_before_tool("떡볶이2컵세트") and kf._serving_before_tool("�
 ok(kf.other_item_with_main("우동국밥열그릇", {"name": "국밥 열 그릇"}, "국밥 열 그릇") is None
    and kf.other_item_with_main("우동국밥열그릇", {"name": "국밥 열 그릇", "category": "식품 > 간편조리식품 > 국"}, "국밥 열 그릇") == "other_form",
    "L3(7차 · 선언한 한계): 목록 밖의 세는 말('열 그릇')은 분류가 없으면 통과한다 — 이 줄이 깨지면 조건 글의 한계 문장도 함께 고친다")
+
+# L3(8차) — 독립 확인 7차: 같은 냄비인데 치수를 '20cm' 로 쓰면 통과하고 '20㎝' · '２０ｃｍ' 로 쓰면 빠졌다(단위를 떼는 자리가 글자 폭을 맞추기 전이었다).
+#   '2인용'을 앞에 쓰면 통과하고 뒤에 쓰면 빠졌다. 이 모듈의 판정은 모두 글자 폭을 맞춘 꼴(_kw)로 본다 — 폭만 다르게 적은 말은 판정이 같다.
+TOOLS8 = [("스텐 냄비 20㎝", "라면 스텐 냄비 20㎝"), ("스텐 냄비 ２０ｃｍ", "라면 스텐 냄비 ２０ｃｍ"), ("스텐 냄비 ２０ｃｍ", "라면스텐냄비20cm"),
+          ("스텐 냄비 20cm", "라면 스텐 냄비 ２０ｃｍ"), ("스텐 냄비 20㎝", "라면스텐냄비"), ("스텐 냄비 ２０㎜", "라면 스텐 냄비 ２０㎜"),
+          ("스텐 냄비 2인용", "라면 스텐 냄비 2인용"), ("스텐 냄비 ２인용", "라면 스텐 냄비 ２인용"), ("2인용 스텐 냄비", "라면 2인용 스텐 냄비"),
+          ("스텐 냄비 2인용", "라면스텐냄비"), ("스텐 냄비 2인용 세트", "라면 스텐 냄비 2인용 세트"), ("머그컵 ３５０㎖", "라면 머그컵 ３５０㎖"),
+          ("육수 500ml", "국수 육수 500ml"), ("육수 ５００ｍｌ", "국수 육수 ５００ｍｌ"), ("육수 500㎖", "국수 육수 500㎖"), ("ＳＴＥＮ 냄비", "라면 sten 냄비")]
+ok(all(kf.other_item_with_main(c, {"name": m}, m) is None for m, c in TOOLS8),
+   "L3(8차): 치수·인원 표기는 글자 폭이 달라도 · 도구 말 앞에 쓰든 뒤에 쓰든 같은 도구다: %s"
+   % [(m, c) for m, c in TOOLS8 if kf.other_item_with_main(c, {"name": m}, m) is not None])
+ok(kf.strip_modifiers("스텐 냄비 20㎝") == kf.strip_modifiers("스텐 냄비 ２０ｃｍ") == kf.strip_modifiers("스텐 냄비 20cm") == kf.strip_modifiers("스텐 냄비 2인용") == "스텐냄비"
+   and kf._kw(" ２０ｃｍ ＡＢ㎝ ") == "20cmabcm" and kf.nospace(" ２０ｃｍ ") == "２０ｃｍ",
+   "L3(8차): 꾸밈말 떼기는 글자 폭을 맞춘 뒤 단위를 뗀다 · 문장 검사용 nospace 는 종전대로 폭을 건드리지 않는다")
+
+
+def _wide8(t):
+    """반각 숫자·영문자를 전각으로 — 폭만 다른 같은 말."""
+    return "".join(chr(ord(ch) + 0xFEE0) if ("0" <= ch <= "9" or "a" <= ch <= "z" or "A" <= ch <= "Z") else ch for ch in t)
+
+
+_PAIRS8 = SERVING + TOOLS6 + SERVING7 + TOOLS7 + TOOLS8
+_same8 = [(m, c) for m, c in _PAIRS8
+          if not (kf.other_item_with_main(c, {"name": m}, m) == kf.other_item_with_main(_wide8(c), {"name": _wide8(m)}, _wide8(m))
+                  == kf.other_item_with_main(_wide8(c), {"name": m}, m) == kf.other_item_with_main(c, {"name": _wide8(m)}, _wide8(m)))]
+ok(len(_PAIRS8) > 50 and not _same8, "L3(8차): 숫자·영문자를 전각으로 바꿔 적어도 판정이 같다(상품 · 메인 키워드 · 후보 어느 쪽을 바꾸든): %s" % _same8)
+_gate8 = [(m, c) for m, c in _PAIRS8 if kf.Gate({"name": m}, m).reason(c) != kf.Gate({"name": _wide8(m)}, _wide8(m)).reason(_wide8(c))]
+ok(not _gate8, "L3(8차): 판정기(Gate) 전체로도 같다: %s" % _gate8)
+ok(kf.other_item_with_main("라면 떡볶이 2인분 컵", {"name": "떡볶이 2인분 컵"}, "떡볶이 2인분 컵") == "other_form"
+   and kf.other_item_with_main("라면 국밥 2인용", {"name": "국밥 2인용"}, "국밥 2인용") == "other_form"
+   and kf.other_item_with_main("라면 떡볶이 ２컵 2인용", {"name": "떡볶이 ２컵 2인용"}, "떡볶이 ２컵 2인용") == "other_form",
+   "L3(8차): '인용'을 떼도 먹는 것은 먹는 것이다('2인분' · 분량이 앞에 온 '2컵' · 도구 말이 없는 '국밥')")
+# 선언한 한계 — 꾸밈말 떼기가 모르는 말(목록 밖 단위 · 크기 말)이 도구 말 **뒤**에 남으면 도구 말로 끝나지 않아 통과하지 않는다(빠지는 쪽).
+LIMIT8 = [("스텐 냄비 28센티", "라면 스텐 냄비 28센티"), ("스텐 냄비 18호", "라면 스텐 냄비 18호"), ("스텐 냄비 대형", "라면 스텐 냄비 대형"),
+          ("국수 그릇 5p", "칼국수 국수 그릇 5p"), ("스텐 냄비 20x10cm", "라면 스텐 냄비 20x10cm")]
+ok(all(kf.other_item_with_main(c, {"name": m}, m) == "other_form" for m, c in LIMIT8)
+   and kf.other_item_with_main("라면 대형 스텐 냄비", {"name": "대형 스텐 냄비"}, "대형 스텐 냄비") is None,
+   "L3(8차 · 선언한 한계): 목록 밖 단위('28센티' · '18호' · '5p' · '20x10cm')나 크기 말('대형')이 도구 말 뒤에 붙으면 통과하지 않는다 — 이 줄이 깨지면 조건 글의 한계 문장도 함께 고친다: %s"
+   % [(m, c, kf.other_item_with_main(c, {"name": m}, m)) for m, c in LIMIT8])
+# 「통과」를 기대하는 줄이 판정 없이 지나간 것(후보가 메인 키워드를 품지 않아 볼 것이 없던 것)이 아니어야 한다 — 7차 시험에 그런 줄이 둘 있었다.
+_empty8 = [(m, c) for m, c in TOOLS6 + TOOLS7 + TOOLS8 + LIMIT8 if not kf._attached_sides(c, m)]
+ok(not _empty8, "L3(8차): 통과를 기대하는 시험 줄은 모두 실제로 판정을 받는다(빈 통과 없음): %s" % _empty8)
 
 print(f"keyword_fit: {passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

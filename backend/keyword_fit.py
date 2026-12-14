@@ -126,7 +126,9 @@ AUDIENCE_GROUPS = (
 #: 면 요리 이름(두 글자 이상) — 뒤에 붙으면 늘 면, 앞에 붙으면 쓰임새가 분명할 때만 빼고 면(_noodle_word · _front_noodle_is_dish). '사리'·'면'은 글자 겹침 오탐이 커서 따로 본다.
 NOODLE_WORDS = ("컵라면", "칼국수", "라면", "국수", "우동")
 
-_UNIT_RX = re.compile(r"\d+(?:\.\d+)?\s*(?:kg|g|ml|l|개입|개|팩|병|box|박스|인분|매|장|cm|mm)?", re.I)
+#: 숫자와 그 뒤에 붙은 단위 — 꾸밈말로 뗀다. 글자 폭을 맞춘 글(_kw)에 쓴다('２０ｃｍ' · '20㎝' 도 '20cm' 로 읽힌 뒤 떨어진다).
+#: '인용'('2인용 냄비' · '냄비 2인용')은 크기를 말하는 꾸밈말이다 — 앞에 쓰든 뒤에 쓰든 같은 상품이다(독립 확인 7차 L3).
+_UNIT_RX = re.compile(r"\d+(?:\.\d+)?\s*(?:kg|g|ml|l|개입|개|팩|병|box|박스|인분|인용|매|장|cm|mm)?", re.I)
 _SPLIT_RX = r"[\s,/·()\[\]]+"
 
 
@@ -137,17 +139,27 @@ def _nfc(s):
 
 
 def nospace(s) -> str:
+    """공백을 떼고 소문자로 — **문장**을 볼 때 쓴다(proposal_copy 의 AI 문장 검사). 글자 폭은 건드리지 않는다(종전 동작 그대로)."""
     return re.sub(r"\s+", "", _nfc(str(s or ""))).lower()
 
 
 def _nfkc(s):
-    """글자 폭·모양만 다른 글자를 한 가지로 — 전각 숫자 '２' → '2' · '㎝' → 'cm'. 분량·치수를 읽는 자리에서만 쓴다."""
+    """글자 폭·모양만 다른 글자를 한 가지로 — 전각 숫자 '２' → '2' · 'ｃｍ' → 'cm' · '㎝' → 'cm'."""
     return unicodedata.normalize("NFKC", s) if isinstance(s, str) else s
+
+
+def _kw(s) -> str:
+    """**키워드 · 상품 정보**를 견줄 때 쓰는 꼴 — 글자 폭·모양을 맞추고(NFKC) 공백을 떼고 소문자로.
+
+    이 모듈의 판정은 모두 이 꼴로 본다 — 같은 말을 폭만 다르게 적었다고 판정이 달라지면 안 된다
+    (독립 확인 7차 L3 — '스텐 냄비 20cm' 는 통과하고 '스텐 냄비 20㎝' · '２０ｃｍ' 는 빠졌다. 단위를 떼는 자리가 폭을 맞추기 전이었다).
+    폭을 **먼저** 맞춘다 — 그 뒤에 공백을 떼고 소문자로 바꾼다('Ａ' → 'A' → 'a')."""
+    return re.sub(r"\s+", "", _nfkc(str(s or ""))).lower()
 
 
 def strip_modifiers(k) -> str:
     """공백·범용 수식어·숫자+단위('20kg', '10개입')를 떼어 핵심 글자만 남긴다."""
-    s = nospace(k)
+    s = _kw(k)
     s = _UNIT_RX.sub("", s)
     for m in sorted(GENERIC_MODIFIERS, key=len, reverse=True):
         s = s.replace(m, "")
@@ -189,9 +201,9 @@ def anchors(product: dict, keyword: str) -> list:
         if len(t) >= 2:
             out.append(t)
     leaf = product.get("categoryLeaf") or ""
-    if len(nospace(leaf)) >= 2:
-        out.append(nospace(leaf))
-    k = strip_modifiers(keyword) or nospace(keyword)
+    if len(_kw(leaf)) >= 2:
+        out.append(_kw(leaf))
+    k = strip_modifiers(keyword) or _kw(keyword)
     if len(k) >= 2:
         out.append(k)
     return list(dict.fromkeys(out))
@@ -202,7 +214,7 @@ def core_anchors(product: dict, keyword: str) -> list:
     예) 무뼈닭발 → ['무뼈닭발', '닭발', '무뼈'], 파베초콜릿 → ['파베초콜릿', '초콜릿'], 베이글 → ['베이글'].
     검색광고 API 는 연관어를 수백~수천 개 주므로(코스트코·침대·제주공항·조개구이…) 글자 겹침만으로는 부족하고,
     후보가 이 핵심 명사를 **포함**해야 공략 후보로 본다."""
-    k = strip_modifiers(keyword) or nospace(keyword)
+    k = strip_modifiers(keyword) or _kw(keyword)
     out = [k] if len(k) >= 2 else []
     parts = list(re.split(_SPLIT_RX, product.get("name") or ""))
     parts += _tags(product)
@@ -228,12 +240,12 @@ def competitor_brand_tokens(names, product: dict, keyword: str = "") -> list:
 
     ⚠️ 참조 구현보다 하나 더 거른다 — 범용 수식어('수제' 등)이거나 우리 핵심 명사 안에 든 말('초콜릿')은
        브랜드로 보지 않는다. 태그가 없을 때 '밀크'라는 브랜드 하나가 '밀크초콜릿'을 지우지 않게 하기 위해서다."""
-    own = nospace((product.get("name") or "") + (product.get("store") or "") + (product.get("category") or "")
+    own = _kw((product.get("name") or "") + (product.get("store") or "") + (product.get("category") or "")
                   + "".join(_tags(product)))
     cores = core_anchors(product, keyword) if keyword else []
     out = []
     for n in names or []:
-        s = nospace(n)
+        s = _kw(n)
         if not s or s in ("-", "none", "null"):
             continue
         for suf in sorted(_BRAND_SUFFIXES, key=len, reverse=True):
@@ -251,12 +263,12 @@ def competitor_brand_tokens(names, product: dict, keyword: str = "") -> list:
 # ───────────────────────── 개별 판정 ─────────────────────────
 
 def is_noise(candidate) -> bool:
-    c = nospace(candidate)
+    c = _kw(candidate)
     return any(w in c for w in NOISE_WORDS)
 
 
 def is_info_intent(candidate) -> bool:
-    s = nospace(candidate)
+    s = _kw(candidate)
     return any(w in s for w in INFO_INTENT_WORDS)
 
 
@@ -268,7 +280,7 @@ def relevance_reason(candidate, anc, cores=None):
     if is_noise(candidate):
         return "noise"
     if cores is not None:
-        c = nospace(candidate)
+        c = _kw(candidate)
         if not any(x and x.lower() in c for x in cores):
             return "no_core"
     best = max((_lcs_len(core, a) for a in anc), default=0)
@@ -296,7 +308,7 @@ def _event_date(rule, year):
 
 def season_word(candidate):
     """후보에 든 시즌어(첫 번째) — 없으면 None."""
-    c = nospace(candidate)
+    c = _kw(candidate)
     for word, rule in SEASON_WORDS:
         if word in c:
             return word, rule
@@ -328,7 +340,7 @@ def season_ok(candidate, today: date) -> bool:
 
 
 def is_competitor_brand(candidate, brand_tokens) -> bool:
-    s = nospace(candidate)
+    s = _kw(candidate)
     return any(b in s for b in brand_tokens if len(b) >= 2)
 
 
@@ -341,13 +353,13 @@ def is_other_form(candidate, product: dict, keyword: str = "") -> bool:
       ③ 한 글자 종류 이름(빵·차·떡) — 상품의 **끝 분류**가 그 종류 이름(사전)과 정확히 같고
          후보가 메인 키워드를 통째로 품었다('베이글빵' ← 끝 분류가 '베이글'). keyword 를 주지 않으면 ③은 보지 않는다.
     """
-    c = nospace(candidate)
-    ctx = nospace(" ".join([product.get("name") or "", str(product.get("category") or ""),
+    c = _kw(candidate)
+    ctx = _kw(" ".join([product.get("name") or "", str(product.get("category") or ""),
                             str(product.get("categoryLeaf") or "")] + _tags(product)))
-    main = (strip_modifiers(keyword) or nospace(keyword)) if keyword else ""
+    main = (strip_modifiers(keyword) or _kw(keyword)) if keyword else ""
     # 끝 분류 — categoryLeaf, 없으면 category 경로의 마지막 조각. '식빵/베이글' 은 ['식빵', '베이글'] 로 나눠 본다.
     leaf = str(product.get("categoryLeaf") or "") or re.split(r"\s*>\s*", str(product.get("category") or ""))[-1]
-    leaf_parts = [nospace(x) for x in re.split(r"[/·,]", leaf) if nospace(x)]
+    leaf_parts = [_kw(x) for x in re.split(r"[/·,]", leaf) if _kw(x)]
     for w in OTHER_FORM_WORDS:
         if not (c.endswith(w) and len(c) > len(w) + (1 if len(w) >= 2 else 2)):
             continue
@@ -361,7 +373,7 @@ def is_other_form(candidate, product: dict, keyword: str = "") -> bool:
 
 
 def _context(product: dict) -> str:
-    return nospace(" ".join([product.get("name") or "", str(product.get("category") or ""),
+    return _kw(" ".join([product.get("name") or "", str(product.get("category") or ""),
                              product.get("categoryLeaf") or "", product.get("store") or ""] + _tags(product)))
 
 
@@ -372,7 +384,7 @@ def is_other_variety(candidate, product: dict, keyword: str, cores) -> bool:
     ⛔ 블랙리스트가 아니다 — 붙은 말이 상품 쪽에 있으면 통과한다('생초콜릿'의 '생', 판매자 태그 '다크초콜릿'의 '다크').
        범용 수식어('수제')·시즌어('수능')·정보 탐색어('만들기')는 떼고 본다.
        메인 키워드를 통째로 품은 말('플레인베이글'·'파베초콜릿선물')은 이 판정을 받지 않는다(부록 B 그대로)."""
-    main = strip_modifiers(keyword) or nospace(keyword)
+    main = strip_modifiers(keyword) or _kw(keyword)
     c = strip_modifiers(candidate)
     if not main or not c or main in c:
         return False
@@ -392,7 +404,7 @@ def is_other_variety(candidate, product: dict, keyword: str, cores) -> bool:
 def _attached_sides(candidate, keyword: str):
     """후보가 메인 키워드를 통째로 품었을 때 그 앞뒤에 붙은 말(수식어·시즌어·정보 탐색어는 뗀 뒤)을
     자리와 함께 돌려준다 — [(붙은 말, 뒤에 붙었는가)]. 품지 않았으면 None."""
-    main = strip_modifiers(keyword) or nospace(keyword)
+    main = strip_modifiers(keyword) or _kw(keyword)
     c = strip_modifiers(candidate)
     if not main or not c or main not in c or c == main:
         return None
@@ -502,7 +514,7 @@ def _front_noodle_is_dish(product: dict, main: str, raw: str = "") -> bool:
     base = main[:-2] if main.endswith("세트") and len(main) > 2 else main
     if not _ends_with_tool(base):
         return True
-    return _serving_before_tool(nospace(raw))
+    return _serving_before_tool(_kw(raw))
 
 
 def _noodle_word(piece: str, after: bool, front_is_dish: bool = False) -> str:
@@ -565,7 +577,7 @@ def other_item_with_main(candidate, product: dict, keyword: str):
     pieces = _attached_sides(candidate, keyword)
     if not pieces:
         return None
-    main = strip_modifiers(keyword) or nospace(keyword)
+    main = strip_modifiers(keyword) or _kw(keyword)
     ctx = _context(product)
     own_kinds = _meat_kinds_of_product(ctx, main)
     front_is_dish = _front_noodle_is_dish(product, main, keyword)
@@ -604,7 +616,7 @@ class Gate:
             "store": product.get("store") or "",
         }
         self.keyword = keyword or ""
-        self.main_ns = nospace(keyword)
+        self.main_ns = _kw(keyword)
         if isinstance(today, datetime):
             today = today.date()
         self.today = today or date.today()
@@ -635,7 +647,7 @@ class Gate:
         passed, excluded = [], []
         for r in rows or []:
             kw = r.get(key) if isinstance(r, dict) else r
-            if not kw or nospace(kw) == self.main_ns:
+            if not kw or _kw(kw) == self.main_ns:
                 continue
             row = dict(r) if isinstance(r, dict) else {key: kw}
             why = self.reason(kw)

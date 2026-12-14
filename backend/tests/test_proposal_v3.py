@@ -515,6 +515,32 @@ ok(all(dict(pc.validate({"data.gap1": t}, fn)[1]).get("data.gap1") == "상품명
        for t in ("상품명(example.test 기준)에 '커피원두'가 포함되어 있지 않습니다", "상품명 ver.2 에는 핵심 키워드가 빠져 있습니다"))
    and "data.gap1" in pc.validate({"data.gap1": "상세페이지에 스펙 표가 없습니다"}, fn)[0],
    "L2(7차): 상품명 단정도 문장을 나누지 않고 본다(사이에 주소의 점이 있어도 버린다 · 상품명 얘기가 아니면 살린다)")
+# L2(8차) — 독립 확인 7차: 상품명 단정 검사는 순위와 상관없이 「상품명을 모를 때」 돈다(순위를 잰 제안서도 같다 — 조건 글에 「종전대로」라고 잘못 적었다).
+#   7차부터 칸 전체에서 보므로 「상품명」 뒤의 **다른 문장**에 「없습니다」가 있어도 그 칸은 규칙 문장으로 돌아간다 — 대가(선언).
+#   그 문장을 살리려고 문장을 나누면 주소의 점에서 갈려 새는 길이 다시 열린다(7차 L2). 상품명을 알면 이 검사는 돌지 않는다.
+_NAME8 = "상품명은 상담 때 확인합니다. 추가 요청은 없습니다."
+
+
+def _facts8(rank, name_known):
+    bb = with_market(rank) if rank != "unknown" else bundle()
+    if not name_known:
+        bb["productName"] = ""
+    return pf.build(bb)
+
+
+def _name8(rank, name_known, text=_NAME8):
+    good, bad = pc.validate({"data.gap1": text}, _facts8(rank, name_known))
+    return "채택" if "data.gap1" in good else dict(bad).get("data.gap1")
+
+
+ok(_facts8(12, False)["product"]["name"] is None and not pc.is_rank_unknown(_facts8(12, False)) and not pc.is_rank_unknown(_facts8(None, False))
+   and pc.is_rank_unknown(_facts8("unknown", False)), "L2(8차): 시험 자료 — 순위 12위 · 500위까지 미노출 · 미확인, 상품명 모름")
+ok(all(_copy_mode(mode, lambda r=r: _name8(r, False)) == "상품명 단정" for r in (12, None) for mode in (None, "rules", "filter"))
+   and _copy_mode("filter", lambda: _name8("unknown", False)) == "상품명 단정",
+   "L2(8차 · 선언한 대가): 상품명을 모르면 「상품명」 뒤 다른 문장의 「없습니다」에도 그 칸을 버린다 — 순위를 잰 제안서 · 거르기 설정 모두")
+ok(all(_copy_mode(mode, lambda r=r: _name8(r, True)) == "채택" for r in (12, None) for mode in (None, "filter"))
+   and all(_copy_mode(mode, lambda r=r: _name8(r, False, "상담 때 확인합니다. 추가 요청은 없습니다.")) == "채택" for r in (12, None) for mode in (None, "filter")),
+   "L2(8차): 상품명을 알면 그 문장은 채택된다 · 상품명을 몰라도 「상품명」 얘기가 아니면 채택된다")
 nn["htmlDetail"]["productName"] = "블렌드원두 1kg 당일로스팅 커피"
 fn2 = pf.build(nn)
 ok(fn2["product"]["name"] == "블렌드원두 1kg 당일로스팅 커피" and fn2["keywords"]["targetsMissingInName"] == ["커피원두"],
@@ -683,7 +709,8 @@ _FANS_BUTTON7 = [
     _btn("<span>도움말</span>", icon=_ICON + _ICON), _btn("<span>도움말</span>" + _ICON, icon=""), _btn("<span>도움말</span><img src='a.png'>"),
     _btn("<span hidden>도움말</span>"), _btn('<span hidden="">도움말</span>'), _btn("<span>도움말</span>").replace("<button", "<button hidden"),
     _btn("<span>도움말</span>").replace('<div class="N">', '<div class="N" hidden>'), _btn("<span>도움<!-- -->말</span><script>x</script>"),
-    _btn("<span>도움말</span>", icon="<svg>" + "<path></path>" * 40 + "</svg>"),          # 단추가 닫힐 때까지 너무 멀다
+    _btn("<span>도움말</span>", icon="<svg><g/></svg>"), _btn("<span>도움말</span>", icon="<svg><desc/></svg>"), _btn("<span>도움말</span>", icon="<svg><path/>도움말</svg>"),
+    _btn("<span>도움말</span>", icon="<svg><path/><use/></svg>"), _btn("<span>도움말</span>", icon="<svg/><svg/>"),
 ]
 ok(all(_fans(_spot("관심고객수 456", after=x)) is None for x in _FANS_BUTTON7),
    "L5(7차): 단추 안이 운영 모양(그림 → span 하나 → 「도움말」)이 아니면 읽지 않는다: %s"
@@ -699,6 +726,43 @@ ok(all(_fans(_spot("관심고객수 456", after=x)) is None for x in _FANS_WRAP7
    % [x[:60] for x in _FANS_WRAP7 if _fans(_spot("관심고객수 456", after=x)) is not None])
 ok(_fans(_spot("관심고객수 7", after=_btn("<span>도움<!-- -->말</span>"))) == 7 and _fans(_spot("관심고객수 7", after=_btn("<span>\n 도움말\n</span>"))) == 7,
    "L5(7차): 단추 글도 파서가 준 글로 본다(주석은 걷고 · 앞뒤 공백은 뗀다)")
+# L5(8차) — 독립 확인 7차: 도형 12개짜리 **같은 그림**을 <path/> 로 쓰면 읽고 <path></path> 로 쓰면 못 읽었다(토막 수를 24개로 끊어 세었고, 줄여 쓴 태그는 한 토막 · 여닫아 쓴 태그는 두 토막이었다).
+#   그림(svg) 안에서 「/>」로 줄여 쓴 태그와 여닫아 쓴 태그는 같은 태그다 — 도형이 몇 개든 두 표기의 결과가 같아야 한다.
+_SHAPES8 = (("<path/>", "<path></path>"), ('<path d="M0 0"/>', '<path d="M0 0"></path>'), ("<circle/><path/><rect/>", "<circle></circle><path></path><rect></rect>"),
+            ("<circle r='1' /><rect/>", "<circle r='1'></circle><rect></rect>"), ("<PATH/><Rect />", "<PATH></PATH><Rect></Rect>"), ("<path/><path></path>", "<path></path><path/>"))
+_COUNTS8 = (0, 1, 4, 11, 12, 13, 40, 400)
+
+
+def _fans8(shapes):
+    return _fans(_spot("관심고객수 12,345", after=_btn(icon="<svg>" + shapes + "</svg>")))
+
+
+_bad8 = [(a, n, _fans8(a * n), _fans8(b * n)) for a, b in _SHAPES8 for n in _COUNTS8 if not (_fans8(a * n) == _fans8(b * n) == 12345)]
+ok(not _bad8, "L5(8차): 그림 안의 도형은 몇 개든 · 「<path/>」로 줄여 쓰든 여닫아 쓰든 같은 값을 읽는다: %s" % _bad8[:4])
+ok(_fans(_spot("관심고객수 12,345", after=_btn(icon="<svg/>"))) == 12345 == _fans(_spot("관심고객수 12,345", after=_btn(icon="<svg></svg>"))),
+   "L5(8차): 그림 태그 자신을 줄여 쓴 것(<svg/>)도 빈 그림과 같다")
+
+
+def _toks8(h):
+    t = de._Tokens()
+    t.feed(h)
+    t.close()
+    return [x[:2] for x in t.toks]
+
+
+ok(_toks8("<svg><path/><circle r='1'/><rect /></svg>") == _toks8("<svg><path></path><circle r='1'></circle><rect></rect></svg>")
+   == [("S", "svg"), ("S", "path"), ("E", "path"), ("S", "circle"), ("E", "circle"), ("S", "rect"), ("E", "rect"), ("E", "svg")]
+   and _toks8("<math><mi/></math>") == _toks8("<math><mi></mi></math>"),
+   "L5(8차): 그림 · 수식 안에서 줄여 쓴 태그와 여닫아 쓴 태그는 같은 토막이 된다")
+ok(_toks8("<div/><span/>글</span>") == [("S", "div"), ("S", "span"), ("T", "글"), ("E", "span")]
+   and _toks8("<svg><foreignObject><div/>글</div></foreignObject></svg>")[2:5] == [("S", "div"), ("T", "글"), ("E", "div")]
+   and _toks8("<svg><desc><b/>글</b></desc></svg>")[2:5] == [("S", "b"), ("T", "글"), ("E", "b")]
+   and _toks8("<svg><br/></svg>") == [("S", "svg"), ("S", "br"), ("E", "svg")],
+   "L5(8차): 보통 HTML 태그의 「/>」는 종전처럼 보지 않는다(그림 안이라도 다시 HTML 로 읽는 자리 · 빈 태그는 그대로)")
+# 선언한 한계 — 브라우저가 고쳐 읽는 표기(닫는 태그를 빼먹은 것)는 따라 하지 않는다. 원문에 적힌 대로 본다.
+ok(_fans(_spot("관심고객수 7", page="<html><body><p></p><div>%s</div></body></html>")) == 7
+   and _fans(_spot("관심고객수 7", page="<html><body><p><div>%s</div></body></html>")) is None,
+   "L5(8차 · 선언한 한계): 닫지 않은 <p> 뒤의 자리는 브라우저 화면이 같아도 읽지 않는다(원문의 조상에 p 가 남는다) — 이 줄이 깨지면 조건 글의 한계 문장도 함께 고친다")
 _FANS_HIDDEN7 = [_spot("관심고객수 7").replace('<span class="b"', '<span hidden class="b"'), _spot("관심고객수 7").replace('<div class="a"', '<div class="a" hidden'),
                  _spot("관심고객수 7").replace("<body><div>", "<body><div hidden>"), _spot("관심고객수 7").replace("<body>", "<body hidden=hidden>"),
                  _spot("관심고객수 7").replace("<html>", "<html hidden>")]
