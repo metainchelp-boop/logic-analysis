@@ -83,6 +83,15 @@ class ProposalSearchMonthsTests(unittest.TestCase):
         self.assertIsNone(datalab.get_proposal_search_months(self.keyword))
         self.assertFalse(self.store)
 
+    def test_values_that_round_to_zero_are_not_a_trend(self):
+        # 내보내는 소수 첫째 자리가 모두 0.0이면 서버가 거절하는 것과 같게 원천에서도 거절·미캐시.
+        for point in self.points:
+            point["ratio"] = 0.04
+        self.assertIsNone(datalab.get_proposal_search_months(self.keyword))
+        self.assertFalse(self.store)
+        self.points[3]["ratio"] = 0.05
+        self.assertEqual(max(m["ratio"] for m in datalab.get_proposal_search_months(self.keyword)["months"]), 0.1)
+
     def test_missing_response_or_credentials(self):
         self.upstream.return_value = {}
         self.assertIsNone(datalab.get_proposal_search_months(self.keyword))

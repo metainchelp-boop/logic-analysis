@@ -1089,12 +1089,15 @@ def get_proposal_search_months(keyword: str):
 
     periods = [f"{y:04d}-{m:02d}-01" for y, m in months]
     # 검색이 없던 달을 0으로 채우지 않는다. 빠졌거나 다른 날짜가 섞이면 13개월 전체를 쓰지 않는다.
-    if set(by_month) != set(periods) or max(by_month.values()) <= 0:
+    if set(by_month) != set(periods):
+        return None
+    shown = [{"month": period[:7], "ratio": round(by_month[period], 1)} for period in periods]
+    # 내보내는 값(소수 첫째 자리) 기준으로 모두 0이면 비교할 흐름이 없다. 캐시하지 않는다.
+    if max(point["ratio"] for point in shown) <= 0:
         return None
 
     out = {"source": "NAVER_DATALAB_SEARCH", "timeUnit": "month", "keyword": keyword,
-           "startDate": start, "endDate": end,
-           "months": [{"month": period[:7], "ratio": round(by_month[period], 1)} for period in periods]}
+           "startDate": start, "endDate": end, "months": shown}
     _cache_set(key, out)
     return out
 
