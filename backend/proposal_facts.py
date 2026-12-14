@@ -45,6 +45,7 @@ _WEEKDAYS = ("월", "화", "수", "목", "금", "토", "일")
 #: 정보성(알아보는) 검색어 표지 — 구매까지 거리가 먼 말. 광고보다 체험단·블로그로 간다.
 _INFO_MARKERS = ("추천", "후기", "비교", "순위", "종류", "효능", "효과", "방법", "차이", "만들기",
                  "레시피", "뜻", "가격비교", "브랜드", "랭킹", "best", "BEST")
+_INFO_MARKERS_KEY = tuple(dict.fromkeys(keyword_fit.text_key(m) for m in _INFO_MARKERS))
 
 #: 상세페이지 필수 항목(analyze_detail_page metrics) — 화면 문구는 보고서와 같은 말로.
 _DETAIL_ITEMS = (
@@ -114,7 +115,18 @@ def _clean(s, n=None):
 
 
 def nospace(s):
+    """공백을 떼고 소문자로 — **문장**을 대조할 때만 쓴다(서버가 만든 SEO 조언 · 문장 검사에 넘기는 금지어 목록).
+    그쪽은 원문 그대로 견준다. ⚠️ 키워드끼리 같은 말인지는 kwkey 로 본다."""
     return re.sub(r"\s+", "", str(s or "")).lower()
+
+
+def kwkey(s):
+    """키워드끼리 **같은 말인지** 볼 때 쓰는 열쇠 — 판정기와 같은 꼴(글자 폭 · 공백 · 대소문자를 맞춘 것 · keyword_fit.kw_key).
+
+    판정기(keyword_fit)는 폭을 맞춰 보는데 여기서 원문 그대로 견주면 같은 규격이 두 줄로 나가고('…20cm' · '…20㎝'),
+    메인 키워드 자신이 「맞지 않는 말」이 되고, 상품명에 이미 있는 말을 넣으라고 한다(독립 확인 8차 L3).
+    화면에 보이는 글자는 바꾸지 않는다 — 열쇠로만 쓴다(먼저 들어온 표기가 남는다)."""
+    return keyword_fit.kw_key(s)
 
 
 # ───────────────────────── 부분별 정리 ─────────────────────────
@@ -145,9 +157,9 @@ def _keyword_rows(related):
     for it in src:
         it = _d(it)
         kw = _clean(it.get("keyword"))
-        if not kw or nospace(kw) in seen:
+        if not kw or kwkey(kw) in seen:
             continue
-        seen.add(nospace(kw))
+        seen.add(kwkey(kw))
         pc, mo = to_int(it.get("monthlyPcQcCnt")), to_int(it.get("monthlyMobileQcCnt"))
         total = to_int(it.get("totalVolume"))
         if total is None and (pc is not None or mo is not None):
@@ -159,7 +171,9 @@ def _keyword_rows(related):
 
 
 def is_info_keyword(kw):
-    return any(m in str(kw) for m in _INFO_MARKERS) or keyword_fit.is_info_intent(kw)
+    """정보를 알아보는 말인가 — 표지는 글자 폭 · 대소문자를 맞춘 글에서 찾는다('BEST' · 'Best' · 'ＢＥＳＴ' 는 같은 말). 공백은 둔다."""
+    s = keyword_fit.text_key(kw)
+    return any(m in s for m in _INFO_MARKERS_KEY) or keyword_fit.is_info_intent(kw)
 
 
 def pick_targets(rows, main_kw, n=6):
@@ -170,20 +184,20 @@ def pick_targets(rows, main_kw, n=6):
     ⚠️ 2026-11-13 초콜릿 판매자 제안서 사고: 종전엔 판정 없이 경쟁 「중간」이면 통과해 '빼빼로'(387,900)가 1순위가 됐다.
     """
     pool = [r for r in rows if r["total"] and r["comp"] != "높음"
-            and not is_info_keyword(r["keyword"]) and nospace(r["keyword"]) != nospace(main_kw)]
+            and not is_info_keyword(r["keyword"]) and kwkey(r["keyword"]) != kwkey(main_kw)]
     pool.sort(key=lambda r: -(r["total"] or 0))
     return pool[:n]
 
 
 def group_keywords(rows, targets, main_kw):
     """키워드 확장 세 갈래 — 바로 사는 말 · 방식을 정하고 찾는 말 · 알아보는 말. rows 는 판정 통과분."""
-    tset = {r["keyword"] for r in targets}
     buy = [r for r in targets][:5]
     info = [r for r in rows if r["total"] and is_info_keyword(r["keyword"])]
     info.sort(key=lambda r: -(r["total"] or 0))
-    used = tset | {r["keyword"] for r in info[:3]} | {nospace(main_kw)}
-    method = [r for r in rows if r["total"] and r["keyword"] not in used
-              and nospace(r["keyword"]) not in used and not is_info_keyword(r["keyword"])]
+    # 이미 쓴 말 — 열쇠(kwkey)로 견준다. 표기만 다른 같은 말이 다른 갈래에 한 번 더 나가지 않게.
+    used = {kwkey(r["keyword"]) for r in targets} | {kwkey(r["keyword"]) for r in info[:3]} | {kwkey(main_kw)}
+    method = [r for r in rows if r["total"] and kwkey(r["keyword"]) not in used
+              and not is_info_keyword(r["keyword"])]
     method.sort(key=lambda r: -(r["total"] or 0))
     return {"buy": buy, "method": method[:4], "info": info[:3]}
 
@@ -371,7 +385,7 @@ def _datalab(dl, gate=None, search_trend=None):
     def fit(kw):
         if gate is None:
             return None
-        return nospace(kw) == gate.main_ns or gate.ok(kw)
+        return gate.is_main(kw) or gate.ok(kw)
     s_months, s_days = _search_trend(search_trend)
     months, months_src = [], None
     if s_months:
@@ -724,7 +738,9 @@ def _store_name(bundle, html_detail):
 
 
 def name_keyword_head(product_name, n=30):
-    return (product_name or "")[:n]
+    """상품명 앞 n자 — **글자 폭을 맞춘 글**에서 센다. 같은 상품명을 '㎝' 로 적든 'cm' 로 적든 같은 자리에서 끊긴다.
+    돌려주는 글은 대조용이다(폭 · 대소문자를 맞춘 것) — 화면에 싣지 않는다."""
+    return keyword_fit.text_key(product_name)[:n]
 
 
 # ───────────────────────── 한 번에 ─────────────────────────
@@ -749,7 +765,7 @@ def build(bundle, now=None):
     # 상품명 처방 — 시즌어('수능초콜릿')는 며칠 뒤 지나가므로 상품명에 넣으라고 하지 않는다(공략·광고 키워드로는 남긴다).
     # ⚠️ 상품명을 모르면 처방하지 않는다 — 모르는 상품명에 「○○가 없다」고 쓰던 것을 막는다(2026-12-14).
     targets_missing = ([r["keyword"] for r in targets[:2] if keyword_fit.name_worthy(r["keyword"])
-                        and nospace(r["keyword"]) not in nospace(head)] if product["name"] else [])
+                        and kwkey(r["keyword"]) not in kwkey(head)] if product["name"] else [])
     market = market_available(adv, b.get("shopProducts"))
     rank_fact = _rank(adv, screen, market)
 

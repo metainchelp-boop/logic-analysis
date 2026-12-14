@@ -996,5 +996,144 @@ ok(None not in _kinds and _kinds.count("rank") == 1 and _kinds.count("short") ==
    and sorted(_made) == sorted(list(pf.SEO_ADVICE) + [SHORT, MISS200, KWADV, PRICE]),
    "L6(5차): 서버가 만드는 열 가지를 제안서 쪽이 모두 알아본다(그대로 8 · 짧은 상품명 1 · 미노출 1): %s" % [x for x, k in zip(_made, _kinds) if k is None])
 
+
+# L3(9차) — 독립 확인 8차: 판정기는 글자 폭을 맞춰 보는데, 그 결과를 **고르는 쪽**(이 파일의 재료 함수들)은 원문 그대로 견줬다.
+#   ② 메인 '합성패딩２０'(전각) — 분류 인기 키워드의 '합성패딩２０' 이 「맞지 않는 말」이 됐다(8차에서 뒤집힌 것 · 메인 자신인지 보는 대조의 한쪽만 폭을 맞췄다).
+#   ③ 관련어 '라면스텐냄비20cm' · '라면스텐냄비20㎝' 가 공략 키워드 두 줄로 나갔고, 상품명이 이미 '라면스텐냄비20cm' 인데 '…20㎝' 를 넣으라고 했다.
+#   키워드끼리 같은 말인지는 판정기와 같은 열쇠(kwkey)로 본다 — 직원 화면 응답(/api/keywords/fit)도 같은 함수를 쓴다. 화면에 보이는 글자는 바꾸지 않는다.
+import keyword_fit as _kf9   # noqa: E402
+from datetime import datetime as _dt9   # noqa: E402
+_NOW9 = _dt9(2026, 12, 15)
+_CM9 = chr(0x339D)   # '㎝' 한 글자
+
+
+def _rel9(*kws):
+    return {"related_keywords": [{"keyword": k, "totalVolume": 1200 - i, "monthlyPcQcCnt": 600, "monthlyMobileQcCnt": 600 - i, "compIdx": "낮음"}
+                                 for i, k in enumerate(kws)]}
+
+
+def _b9(main, name, kws, cat=None, popular=None):
+    b_ = {"v3": True, "keyword": main, "productName": name, "related": _rel9(*kws)}
+    if cat:
+        b_["htmlDetail"] = {"reviewData": {"category": cat}}
+    if popular:
+        b_["datalab"] = {"categoryKeywords": {"popular": [{"keyword": k, "currentIndex": 50 - i, "volume": 100} for i, k in enumerate(popular)]}}
+    return b_
+
+
+def _api9(b_):
+    """직원 화면 응답(/api/keywords/fit)이 하는 그대로 — make_gate → gate_rows(_keyword_rows) → pick_targets."""
+    gate = pf.make_gate(b_, now=_NOW9)
+    rows, exc = pf.gate_rows(pf._keyword_rows(b_.get("related")), gate)
+    return [r["keyword"] for r in rows], [r["keyword"] for r in pf.pick_targets(rows, b_.get("keyword") or "")], [(r["keyword"], r["reason"]) for r in exc]
+
+
+# ① 문장 부호의 폭 — 재료 단계까지 올라가서도 같다
+_p9a, _p9b = _api9(_b9("사각냄비", "사각/냄비", ["냄비"])), _api9(_b9("사각냄비", "사각／냄비", ["냄비"]))
+ok(_p9a == _p9b == (["냄비"], ["냄비"], []) and _api9(_b9("사각냄비", "사각，냄비", ["냄비"])) == _p9a,
+   "L3(9차): 상품명의 빗금 · 쉼표를 전각으로 적어도 직원 화면 응답의 공략 키워드가 같다: %s / %s" % (_p9a, _p9b))
+_c9 = [_api9(_b9("합성컵", "합성컵", ["라면합성컵"], cat=c)) for c in ("스포츠/레저 > 합성식품", "스포츠／레저 > 합성식품", "스포츠/레저 ＞ 합성식품", "스포츠／레저＞합성식품")]
+ok(all(x == (["라면합성컵"], ["라면합성컵"], []) for x in _c9), "L3(9차): 분류 경로의 빗금 · 꺾쇠를 전각으로 적어도 같다: %s" % _c9)
+# ② 메인 키워드 자신 — 분류 인기 키워드의 fit
+_f9 = pf.build(_b9("합성패딩２０", "합성패딩", [], popular=["합성패딩２０", "합성패딩20", "합성 패딩 20", "합성패딩"]), now=_NOW9)
+_pop9 = [(p_["keyword"], p_["fit"]) for p_ in _f9["datalab"]["categoryPopular"]]
+ok(_pop9 == [("합성패딩２０", True), ("합성패딩20", True), ("합성 패딩 20", True), ("합성패딩", False)],
+   "L3(9차): 메인 키워드와 같은 말은 어느 표기로 적혀 있어도 맞는 말이다(원문 그대로인 첫 줄이 「맞지 않는 말」이 되지 않는다 · 표기는 바꾸지 않는다): %s" % _pop9)
+_f9h = pf.build(_b9("합성패딩20", "합성패딩", [], popular=["합성패딩２０", "합성패딩20"]), now=_NOW9)
+ok([p_["fit"] for p_ in _f9h["datalab"]["categoryPopular"]] == [True, True], "L3(9차): 메인을 반각으로 적어도 같다")
+# ③ 같은 규격 두 줄 · 상품명에 이미 있는 말
+_b9c = _b9("스텐 냄비 20" + _CM9, "스텐 냄비", ["라면스텐냄비20cm", "라면스텐냄비20" + _CM9])
+_a9c, _f9c = _api9(_b9c), pf.build(_b9c, now=_NOW9)
+ok(_a9c[0] == ["라면스텐냄비20cm"] and _a9c[1] == ["라면스텐냄비20cm"]
+   and [r["keyword"] for r in _f9c["keywords"]["targets"]] == ["라면스텐냄비20cm"]
+   and [r["keyword"] for r in _f9c["keywords"]["groups"]["buy"]] == ["라면스텐냄비20cm"] and _f9c["keywords"]["groups"]["method"] == [],
+   "L3(9차): 폭만 다른 같은 관련어는 한 줄이다(직원 화면 응답 · 제안서 공략 키워드 · 확장 갈래) — 먼저 들어온 표기가 남는다: %s / %s"
+   % (_a9c, [r["keyword"] for r in _f9c["keywords"]["targets"]]))
+_rows9 = pf._keyword_rows(_rel9("라면 냄비", "라면냄비", "ＲＡＭＥＮ 냄비", "ramen냄비", "Ramen 냄비", "라면냄비 20" + _CM9, "라면냄비20cm", "라면냄비 30cm"))
+ok([r["keyword"] for r in _rows9] == ["라면 냄비", "ＲＡＭＥＮ 냄비", "라면냄비 20" + _CM9, "라면냄비 30cm"],
+   "L3(9차): 관련어 중복 빼기 — 공백 · 대소문자 · 폭만 다른 것은 같은 말이고, 치수가 다른 것은 다른 말이다: %s" % [r["keyword"] for r in _rows9])
+_f9d = pf.build(_b9("스텐 냄비 20" + _CM9, "라면스텐냄비20cm", ["라면스텐냄비20" + _CM9]), now=_NOW9)
+_f9e = pf.build(_b9("스텐 냄비 20cm", "라면스텐냄비 ２０" + _CM9, ["라면스텐냄비20cm"]), now=_NOW9)
+_f9n = pf.build(_b9("스텐 냄비 20cm", "스텐냄비 20cm", ["라면스텐냄비20cm"]), now=_NOW9)
+ok([r["keyword"] for r in _f9d["keywords"]["targets"]] == ["라면스텐냄비20" + _CM9] and _f9d["keywords"]["targetsMissingInName"] == []
+   and _f9d["flags"]["nameMissesTargets"] is False and _f9e["keywords"]["targetsMissingInName"] == []
+   and _f9n["keywords"]["targetsMissingInName"] == ["라면스텐냄비20cm"] and _f9n["flags"]["nameMissesTargets"] is True,
+   "L3(9차): 상품명에 이미 있는 말(폭만 다름)은 넣으라고 하지 않는다 · 정말 없는 말은 종전대로 적는다: %s / %s / %s"
+   % (_f9d["keywords"]["targetsMissingInName"], _f9e["keywords"]["targetsMissingInName"], _f9n["keywords"]["targetsMissingInName"]))
+# 고르는 함수를 따로 불러도 같다 — 메인 키워드 빼기 · 이미 쓴 말 빼기 · 정보 탐색어 표지 · 상품명 앞 30자
+_r9 = lambda k, total=100, comp="낮음": {"keyword": k, "total": total, "comp": comp, "golden": False}   # noqa: E731
+ok([r["keyword"] for r in pf.pick_targets([_r9("합성패딩20"), _r9("합성 패딩 ２０"), _r9("합성패딩 xl")], "합성패딩２０")] == ["합성패딩 xl"],
+   "L3(9차): 공략 키워드에서 메인 키워드 자신은 어느 표기로든 뺀다")
+_g9 = pf.group_keywords([_r9("냄비20cm", 300), _r9("냄비20" + _CM9, 200), _r9("냄비２０ｃｍ", 150), _r9("합성패딩20", 120), _r9("편수냄비", 100)], [_r9("냄비20cm", 300)], "합성패딩２０")
+ok([r["keyword"] for r in _g9["buy"]] == ["냄비20cm"] and [r["keyword"] for r in _g9["method"]] == ["편수냄비"],
+   "L3(9차): 확장 갈래 — 공략 키워드 · 메인 키워드와 표기만 다른 말은 다른 갈래에 다시 나가지 않는다: %s" % [r["keyword"] for r in _g9["method"]])
+ok(all(pf.is_info_keyword(k) for k in ("냄비 best", "냄비 BEST", "냄비 Best", "냄비 ＢＥＳＴ", "냄비 추천", "냄비추천"))
+   and not any(pf.is_info_keyword(k) for k in ("스텐 냄비", "나비 교구", "편수냄비 20cm")),
+   "L3(9차): 정보 탐색어 표지는 폭 · 대소문자를 맞춘 글에서 찾는다(공백은 둔다 — '나비 교구' 는 '비교' 가 아니다)")
+_n9a, _n9b = _CM9 * 20 + " 사각냄비", "cm" * 20 + " 사각냄비"
+ok(pf.name_keyword_head(_n9a) == pf.name_keyword_head(_n9b) == "cm" * 15 and pf.name_keyword_head("ＡＢＣ 냄비", 5) == "abc 냄" and pf.name_keyword_head(None) == "",
+   "L3(9차): 상품명 앞 30자는 글자 폭을 맞춘 글에서 센다 — 같은 상품명을 '㎝' 로 적든 'cm' 로 적든 같은 자리에서 끊긴다")
+ok(pf.kwkey(" 라면 냄비 ２０" + _CM9) == "라면냄비20cm" == _kf9.kw_key("라면냄비20CM") and pf.nospace(" ２０ ｃｍ ") == "２０ｃｍ",
+   "L3(9차): 키워드 열쇠(kwkey)는 판정기의 꼴과 같다 · 문장 대조용 nospace 는 종전대로 폭을 건드리지 않는다")
+
+# 구조 — 키워드를 원문 꼴(nospace)로 견주는 자리가 다시 생기면 이 시험이 묻는다. nospace 는 서버가 만든 문장(SEO 조언)과 문장 검사용 금지어 목록에만 쓴다.
+_src9 = open(os.path.join(os.path.dirname(os.path.abspath(pf.__file__)), "proposal_facts.py"), encoding="utf-8").read().splitlines()
+_use9, _def9 = [], "(모듈)"
+for _ln in _src9:
+    _m = re.match(r"(?:def|class)\s+(\w+)", _ln)
+    if _m:
+        _def9 = _m.group(1)
+    elif _ln and not _ln[0].isspace() and not _ln.startswith(("#", ")", "]", "}")):
+        _def9 = "(모듈)"
+    if "nospace(" in _ln and not _ln.lstrip().startswith(("#", "def nospace")):
+        _use9.append((_def9, _ln.strip()[:60]))
+_ALLOW9 = {"_seo_advice_kind", "banned_keys", "(모듈)"}
+ok(_use9 and {d for d, _ in _use9} <= _ALLOW9 and all("SEO" in l or d != "(모듈)" for d, l in _use9),
+   "L3(9차 · 구조): proposal_facts 에서 nospace 를 쓰는 자리는 SEO 조언 대조와 금지어 목록뿐이다: %s" % sorted({d for d, _ in _use9}))
+ok("main_ns" not in "\n".join(_src9), "L3(9차 · 구조): 「메인 키워드와 같다」는 대조를 밖에서 따로 하지 않는다(Gate.is_main 한 곳)")
+
+
+# 제안서 재료 전체 — 입력의 표기(폭 · 호환 단위 글자 · 대소문자 · 키워드의 공백)만 바꿔도 결과가 같다(열쇠로 견줌).
+def _wide9(t):
+    return "".join(chr(0x3000) if ch == " " else (chr(ord(ch) + 0xFEE0) if "!" <= ch <= "~" else ch) for ch in t)
+
+
+def _unit9(t):
+    for a_, b_ in (("cm", chr(0x339D)), ("kg", chr(0x338F)), ("ml", chr(0x3396))):
+        t = t.replace(a_, b_)
+    return t
+
+
+def _sig9(b_):
+    f_ = pf.build(b_, now=_NOW9)
+    kw_ = f_["keywords"]
+    return (_api9(b_)[2] and [(pf.kwkey(k), w) for k, w in _api9(b_)[2]] or [], [pf.kwkey(k) for k in _api9(b_)[1]],
+            [pf.kwkey(r["keyword"]) for r in kw_["targets"]], {g: [pf.kwkey(r["keyword"]) for r in v] for g, v in kw_["groups"].items()},
+            [pf.kwkey(k) for k in kw_["targetsMissingInName"]], [(pf.kwkey(p_["keyword"]), p_["fit"]) for p_ in f_["datalab"]["categoryPopular"]],
+            f_["flags"]["nameMissesTargets"])
+
+
+_BASES9 = [("사각냄비", "사각,냄비 (20cm) [스텐]", "생활/건강 > 주방용품 > 냄비/솥", ["스텐냄비", "사각냄비 20cm", "라면 사각냄비"], ["냄비 20cm"]),
+           ("합성컵", "합성컵", "스포츠/레저 > 합성식품", ["라면합성컵", "합성컵 500ml"], ["합성컵"]),
+           ("스텐 냄비 20cm", "스텐 냄비", None, ["라면스텐냄비20cm", "스텐냄비 2kg", "스텐 냄비 best", "스텐냄비 추천"], ["스텐냄비20cm", "스텐 냄비 20cm"]),
+           ("베이글", "플레인 베이글 6개입", "식품 > 빵 > 식빵/베이글", ["베이글빵", "플레인베이글", "베이글 6개입", "크림치즈베이글", "당근마켓 베이글", "코스트코"], ["베이글", "베이글빵"]),
+           ("곰탕", "한우 곰탕 500g/2팩", "식품 > 축산물 > 가공식품", ["닭곰탕", "한우곰탕 500g", "사리곰탕", "곰탕 2팩", "곰탕 레시피"], ["곰탕", "닭곰탕", "한우 곰탕"]),
+           ("abc 원두 1kg", "ABC Coffee 원두 1kg (홀빈/분쇄)", "식품 > 커피 > 원두커피", ["abc원두", "원두 1kg", "홀빈 원두", "abc coffee"], ["원두커피"])]
+_FN9 = (_wide9, _unit9, str.upper)
+_diff9 = []
+for _m9, _n9, _c9_, _r9_, _p9 in _BASES9:
+    _base9 = _sig9(_b9(_m9, _n9, _r9_, cat=_c9_, popular=_p9))
+    for _fn in _FN9:
+        for _where, _bb in (("메인", _b9(_fn(_m9), _n9, _r9_, cat=_c9_, popular=_p9)), ("상품명", _b9(_m9, _fn(_n9), _r9_, cat=_c9_, popular=_p9)),
+                            ("분류", _b9(_m9, _n9, _r9_, cat=_c9_ and _fn(_c9_), popular=_p9)), ("관련어", _b9(_m9, _n9, [_fn(k) for k in _r9_], cat=_c9_, popular=_p9)),
+                            ("인기어", _b9(_m9, _n9, _r9_, cat=_c9_, popular=[_fn(k) for k in _p9])),
+                            ("모두", _b9(_fn(_m9), _fn(_n9), [_fn(k) for k in _r9_], cat=_c9_ and _fn(_c9_), popular=[_fn(k) for k in _p9])),
+                            ("두 표기 함께", _b9(_m9, _n9, _r9_ + [_fn(k) for k in _r9_], cat=_c9_, popular=_p9))):
+            if _sig9(_bb) != _base9:
+                _diff9.append((_m9, _fn.__name__, _where))
+ok(not _diff9, "L3(9차): 입력의 표기만 바꾸면(전각 · 호환 단위 글자 · 대문자 · 두 표기를 함께 넣기) 직원 화면 응답과 제안서 재료가 같다: %s" % _diff9[:8])
+ok(any(_sig9(_b9(m, n, r, cat=c, popular=p))[0] for m, n, c, r, p in _BASES9) and all(_sig9(_b9(m, n, r, cat=c, popular=p))[2] for m, n, c, r, p in _BASES9),
+   "L3(9차): 위 시험 줄에는 통과와 탈락이 함께 들어 있다(빈 통과 없음)")
+
 print(f"proposal_v3: {passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

@@ -21,6 +21,10 @@
   ─ 통과한 것 중 —
   8 info_intent       정보 탐색어 — 공략 키워드(상품명·광고)에서만 빼고 groups.info 로 보낸다
 
+⚠️ **표기** — 같은 말을 다르게 적었다고 판정이 달라지면 안 된다. 키워드와 상품 정보는 **글자 폭을 먼저 맞춘 뒤**(NFKC) 나누고 · 떼고 · 견준다
+   (_kw · _pf · _leaf). 키워드끼리 같은 말인지는 kw_key 로 본다 — 판정 결과를 고르는 쪽(proposal_facts · /api/keywords/fit)도 같은 열쇠를 쓴다.
+   한계 — 맞추는 것은 글자 폭 · 호환 글자('㎝') · 공백 · 대소문자까지다. 목록 밖 단위('28센티')와 목록 밖 구분 기호('사각-냄비')는 맞추지 않는다(시험에 적어 둠).
+
 ⚠️ 의존성 없음(표준 라이브러리만) — 배포 회귀 게이트가 fastapi 없이 import 한다.
 ⚠️ 참조 구현: 로컬 제안서 생성기 `proposal_local/facts.py`(덤프 107건 표본 검증). 규칙·사전은 그대로 옮겼고
    달라진 것은 ① 사유 코드를 돌려준다 ② 설·추석·수능은 연도별 실제 날짜표를 쓴다 둘뿐이다.
@@ -157,6 +161,35 @@ def _kw(s) -> str:
     return re.sub(r"\s+", "", _nfkc(str(s or ""))).lower()
 
 
+def kw_key(s) -> str:
+    """키워드끼리 **같은 말인지** 볼 때 쓰는 열쇠(_kw 와 같다) — 이 모듈 밖(제안서 재료 · 직원 화면 응답)도 이것으로 견준다.
+
+    판정기는 폭을 맞춰 보는데 그 결과를 고르는 쪽(중복 빼기 · 메인 키워드 빼기 · 상품명에 이미 있는지)이 원문 그대로 견주면
+    같은 규격이 두 줄로 나가고, 메인 키워드 자신이 「맞지 않는 말」이 된다(독립 확인 8차 L3)."""
+    return _kw(s)
+
+
+def text_key(s) -> str:
+    """글자 폭과 대소문자만 맞춘 글(공백은 둔다) — 낱말 사이 공백을 지켜야 하는 대조에 쓴다(정보 탐색어 표지 · 상품명 앞 30자)."""
+    return _nfkc(str(s or "")).lower()
+
+
+def _pf(product, key) -> str:
+    """상품 정보 한 칸을 **글자 폭을 맞춘 글**로 읽는다 — 상품명 · 스토어 · 분류는 이 함수로만 읽는다(태그는 _tags).
+
+    구분 기호로 나누기 **전에** 폭부터 맞춘다 — '사각/냄비' 와 '사각／냄비'(전각 빗금), '식빵,베이글' 과 '식빵，베이글' 이
+    같은 토막으로 나뉘어야 한다(독립 확인 8차 L3 — 나눈 뒤에야 폭을 맞춰 핵심어 하나가 사라졌다)."""
+    return _nfkc(str((product or {}).get(key) or ""))
+
+
+def _leaf(product, fallback=False) -> str:
+    """끝 분류 — categoryLeaf(fallback 이면 없을 때 category 경로)를 폭을 맞춘 뒤 '>' 로 다시 나눈 마지막 조각.
+
+    경로를 전각 꺾쇠('＞')로 적으면 끝 분류 칸에 경로가 통째로 들어온다 — 그때도 같은 끝 분류를 본다."""
+    path = _pf(product, "categoryLeaf") or (_pf(product, "category") if fallback else "")
+    return re.split(r"\s*>\s*", path)[-1].strip() if path else ""
+
+
 def strip_modifiers(k) -> str:
     """공백·범용 수식어·숫자+단위('20kg', '10개입')를 떼어 핵심 글자만 남긴다."""
     s = _kw(k)
@@ -184,7 +217,8 @@ def _lcs_len(a: str, b: str) -> int:
 
 
 def _tags(product):
-    return [str(t) for t in (product.get("tags") or []) if isinstance(t, str) and t.strip()]
+    """판매자 태그 — 나누지 않고 통째로 쓴다(쓰는 쪽이 모두 _kw · strip_modifiers 로 폭을 맞춘다)."""
+    return [str(t) for t in ((product or {}).get("tags") or []) if isinstance(t, str) and t.strip()]
 
 
 # ───────────────────────── 상품 쪽 기준 ─────────────────────────
@@ -192,7 +226,7 @@ def _tags(product):
 def anchors(product: dict, keyword: str) -> list:
     """글자 겹침을 잴 기준 — 상품명 토큰 · 태그 · 카테고리 끝 분류 · 메인 키워드(수식어 뗀 것)."""
     out = []
-    for tok in re.split(_SPLIT_RX, product.get("name") or ""):
+    for tok in re.split(_SPLIT_RX, _pf(product, "name")):
         t = strip_modifiers(tok)
         if len(t) >= 2:
             out.append(t)
@@ -200,7 +234,7 @@ def anchors(product: dict, keyword: str) -> list:
         t = strip_modifiers(tag)
         if len(t) >= 2:
             out.append(t)
-    leaf = product.get("categoryLeaf") or ""
+    leaf = _leaf(product)
     if len(_kw(leaf)) >= 2:
         out.append(_kw(leaf))
     k = strip_modifiers(keyword) or _kw(keyword)
@@ -216,9 +250,9 @@ def core_anchors(product: dict, keyword: str) -> list:
     후보가 이 핵심 명사를 **포함**해야 공략 후보로 본다."""
     k = strip_modifiers(keyword) or _kw(keyword)
     out = [k] if len(k) >= 2 else []
-    parts = list(re.split(_SPLIT_RX, product.get("name") or ""))
+    parts = list(re.split(_SPLIT_RX, _pf(product, "name")))
     parts += _tags(product)
-    parts += re.split(r"[/>]", product.get("categoryLeaf") or "")
+    parts += re.split(r"[/>]", _leaf(product))
     for tok in parts:
         t = strip_modifiers(tok)
         if len(t) < 2 or not k:
@@ -240,8 +274,8 @@ def competitor_brand_tokens(names, product: dict, keyword: str = "") -> list:
 
     ⚠️ 참조 구현보다 하나 더 거른다 — 범용 수식어('수제' 등)이거나 우리 핵심 명사 안에 든 말('초콜릿')은
        브랜드로 보지 않는다. 태그가 없을 때 '밀크'라는 브랜드 하나가 '밀크초콜릿'을 지우지 않게 하기 위해서다."""
-    own = _kw((product.get("name") or "") + (product.get("store") or "") + (product.get("category") or "")
-                  + "".join(_tags(product)))
+    own = _kw(_pf(product, "name") + _pf(product, "store") + _pf(product, "category")
+              + "".join(_tags(product)))
     cores = core_anchors(product, keyword) if keyword else []
     out = []
     for n in names or []:
@@ -354,11 +388,11 @@ def is_other_form(candidate, product: dict, keyword: str = "") -> bool:
          후보가 메인 키워드를 통째로 품었다('베이글빵' ← 끝 분류가 '베이글'). keyword 를 주지 않으면 ③은 보지 않는다.
     """
     c = _kw(candidate)
-    ctx = _kw(" ".join([product.get("name") or "", str(product.get("category") or ""),
-                            str(product.get("categoryLeaf") or "")] + _tags(product)))
+    ctx = _kw(" ".join([_pf(product, "name"), _pf(product, "category"),
+                        _pf(product, "categoryLeaf")] + _tags(product)))
     main = (strip_modifiers(keyword) or _kw(keyword)) if keyword else ""
     # 끝 분류 — categoryLeaf, 없으면 category 경로의 마지막 조각. '식빵/베이글' 은 ['식빵', '베이글'] 로 나눠 본다.
-    leaf = str(product.get("categoryLeaf") or "") or re.split(r"\s*>\s*", str(product.get("category") or ""))[-1]
+    leaf = _leaf(product, fallback=True)
     leaf_parts = [_kw(x) for x in re.split(r"[/·,]", leaf) if _kw(x)]
     for w in OTHER_FORM_WORDS:
         if not (c.endswith(w) and len(c) > len(w) + (1 if len(w) >= 2 else 2)):
@@ -373,8 +407,8 @@ def is_other_form(candidate, product: dict, keyword: str = "") -> bool:
 
 
 def _context(product: dict) -> str:
-    return _kw(" ".join([product.get("name") or "", str(product.get("category") or ""),
-                             product.get("categoryLeaf") or "", product.get("store") or ""] + _tags(product)))
+    return _kw(" ".join([_pf(product, "name"), _pf(product, "category"),
+                         _pf(product, "categoryLeaf"), _pf(product, "store")] + _tags(product)))
 
 
 def is_other_variety(candidate, product: dict, keyword: str, cores) -> bool:
@@ -449,7 +483,7 @@ def _is_food(product: dict):
     분류는 판정을 **더 엄격하게만** 만든다 — 먹는 것으로 확인되면 메인 키워드가 도구 말로 끝나도 통과시키지 않는다.
     통과는 분류가 아니라 메인 키워드의 말(_front_noodle_is_dish)로만 정한다.
     """
-    cat = re.sub(r"\s+", "", str(product.get("category") or ""))
+    cat = re.sub(r"\s+", "", _pf(product, "category"))
     parts = [p for p in cat.split(">") if p]
     if not parts:
         return None
@@ -608,12 +642,13 @@ class Gate:
     """한 상품·한 생성일에 대한 판정기. 후보마다 ``reason(kw)`` — None 이면 통과(정보 탐색어 여부는 따로)."""
 
     def __init__(self, product: dict, keyword: str, today=None, competitor_names=None):
+        # 상품 정보는 들어올 때 한 번 폭을 맞춘다(_pf) — 아래 함수들도 저마다 _pf 로 읽으므로 따로 불러도 같다.
         self.product = {
-            "name": product.get("name") or "",
-            "category": product.get("category") or "",
-            "categoryLeaf": product.get("categoryLeaf") or "",
+            "name": _pf(product, "name"),
+            "category": _pf(product, "category"),
+            "categoryLeaf": _pf(product, "categoryLeaf"),
             "tags": _tags(product),
-            "store": product.get("store") or "",
+            "store": _pf(product, "store"),
         }
         self.keyword = keyword or ""
         self.main_ns = _kw(keyword)
@@ -641,13 +676,17 @@ class Gate:
     def ok(self, kw) -> bool:
         return self.reason(kw) is None
 
+    def is_main(self, kw) -> bool:
+        """메인 키워드 자신인가 — 폭 · 공백 · 대소문자만 다른 것도 같은 말이다. 「메인 키워드와 같다」는 대조는 여기 한 곳에서만 한다."""
+        return bool(kw) and kw_key(kw) == self.main_ns
+
     def split(self, rows, key="keyword"):
         """행 목록 → (통과 행, 탈락 행[사유 붙임]). 메인 키워드 자신은 어느 쪽에도 넣지 않는다.
         통과 행 중 정보 탐색어에는 ``infoIntent: True`` 를 붙인다(공략에서만 빠진다)."""
         passed, excluded = [], []
         for r in rows or []:
             kw = r.get(key) if isinstance(r, dict) else r
-            if not kw or _kw(kw) == self.main_ns:
+            if not kw or self.is_main(kw):
                 continue
             row = dict(r) if isinstance(r, dict) else {key: kw}
             why = self.reason(kw)

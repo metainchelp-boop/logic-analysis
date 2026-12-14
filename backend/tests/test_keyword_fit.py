@@ -15,6 +15,7 @@
 """
 import json
 import os
+import re
 import sys
 from datetime import date, datetime
 
@@ -557,6 +558,127 @@ ok(all(kf.other_item_with_main(c, {"name": m}, m) == "other_form" for m, c in LI
 # 「통과」를 기대하는 줄이 판정 없이 지나간 것(후보가 메인 키워드를 품지 않아 볼 것이 없던 것)이 아니어야 한다 — 7차 시험에 그런 줄이 둘 있었다.
 _empty8 = [(m, c) for m, c in TOOLS6 + TOOLS7 + TOOLS8 + LIMIT8 if not kf._attached_sides(c, m)]
 ok(not _empty8, "L3(8차): 통과를 기대하는 시험 줄은 모두 실제로 판정을 받는다(빈 통과 없음): %s" % _empty8)
+
+
+# L3(9차) — 독립 확인 8차: 폭을 맞추는 일이 「나누기」보다 뒤에 있었다.
+#   ① 상품명 '사각/냄비' 는 핵심어가 '사각' · '냄비' 인데 전각 빗금 · 전각 쉼표로 적으면 '사각' 하나였다 → 관련어 '냄비' 가 no_core 로 빠졌다.
+#   ② 분류 '스포츠/레저 > 합성식품' 의 빗금 · 꺾쇠만 전각으로 적으면 '라면합성컵' 판정이 뒤집혔다(_is_food 가 원문을 '>' 로 나눴다).
+#   상품명 · 스토어 · 분류는 나누기 **전에** 폭부터 맞춘다(_pf · _leaf). 「메인 키워드와 같다」는 대조는 Gate.is_main 한 곳에서 한다.
+def _wide9(t):
+    """ASCII 글자 전부(문장 부호 포함)를 전각으로 · 공백은 전각 공백으로 — 폭만 다른 같은 글."""
+    return "".join(chr(0x3000) if ch == " " else (chr(ord(ch) + 0xFEE0) if "!" <= ch <= "~" else ch) for ch in t)
+
+
+def _punct9(t):
+    """문장 부호만 전각으로."""
+    return "".join(chr(ord(ch) + 0xFEE0) if "!" <= ch <= "~" and not ch.isalnum() else ch for ch in t)
+
+
+_NAMES9 = ["사각/냄비", "사각,냄비", "사각 냄비", "사각(냄비)", "사각[냄비]", "사각·냄비", "사각 / 냄비", "(사각) 냄비, 20cm"]
+_g9 = kf.Gate({"name": "사각/냄비"}, "사각냄비", TODAY)
+ok(_g9.cores == ["사각냄비", "사각", "냄비"] and _g9.reason("냄비") is None, "L3(9차): 기준 — '사각/냄비' 의 핵심어는 사각 · 냄비이고 관련어 '냄비' 는 통과한다: %s" % _g9.cores)
+_bad9 = [(n, f.__name__) for n in _NAMES9 for f in (_wide9, _punct9)
+         if kf.Gate({"name": f(n)}, "사각냄비", TODAY).cores != kf.Gate({"name": n}, "사각냄비", TODAY).cores
+         or kf.Gate({"name": f(n)}, "사각냄비", TODAY).reason("냄비") != kf.Gate({"name": n}, "사각냄비", TODAY).reason("냄비")
+         or kf.Gate({"name": f(n)}, "사각냄비", TODAY).anchors != kf.Gate({"name": n}, "사각냄비", TODAY).anchors]
+ok(not _bad9 and all(kf.Gate({"name": _punct9(n)}, "사각냄비", TODAY).reason("냄비") is None for n in _NAMES9),
+   "L3(9차): 상품명의 구분 기호(빗금 · 쉼표 · 괄호 · 공백)를 전각으로 적어도 같은 토막으로 나뉜다 — 핵심어 · 기준 · 판정이 같다: %s" % _bad9)
+ok(kf.anchors({"name": _punct9("사각/냄비")}, "사각냄비") == kf.anchors({"name": "사각/냄비"}, "사각냄비")
+   and kf.core_anchors({"name": _punct9("사각,냄비")}, "사각냄비") == ["사각냄비", "사각", "냄비"],
+   "L3(9차): 판정기를 거치지 않고 함수를 따로 불러도 같다(anchors · core_anchors)")
+
+_CATS9 = ["스포츠/레저 > 합성식품", "스포츠／레저 > 합성식품", "스포츠/레저 ＞ 합성식품", "스포츠／레저＞합성식품", _wide9("스포츠/레저 > 합성식품")]
+_cat9 = [(c, kf._is_food({"category": c}), kf.Gate({"name": "합성컵", "category": c}, "합성컵", TODAY).reason("라면합성컵")) for c in _CATS9]
+ok(all(food is None and why is None for _, food, why in _cat9),
+   "L3(9차): 분류 경로의 빗금 · 꺾쇠를 전각으로 적어도 같은 분류로 읽는다('스포츠/레저' 아래 '식품' 은 먹는 것으로 확정하지 않는다 → '라면합성컵' 통과): %s" % _cat9)
+ok(kf._is_food({"category": "식품＞축산물"}) is True and kf._is_food({"category": "식품>축산물"}) is True
+   and kf.Gate({"name": "합성컵", "category": "식품＞합성식품"}, "합성컵", TODAY).reason("라면합성컵") == "other_form",
+   "L3(9차): 먹는 것으로 확인되는 분류는 꺾쇠를 전각으로 적어도 먹는 것이다(통과시키지 않는다)")
+# 끝 분류 — 경로를 전각 꺾쇠로 적으면 끝 분류 칸에 경로가 통째로 들어온다(제안서 재료가 '>' 로 나누기 때문). 그때도 같은 끝 분류를 본다.
+ok(kf._leaf({"categoryLeaf": "식빵/베이글"}) == "식빵/베이글" and kf._leaf({"categoryLeaf": "식품＞빵＞식빵／베이글"}) == "식빵/베이글"
+   and kf._leaf({"category": "식품 > 빵 > 베이글"}) == "" and kf._leaf({"category": "식품 ＞ 빵 ＞ 베이글"}, fallback=True) == "베이글"
+   and kf._leaf({}) == "" and kf._leaf(None, fallback=True) == "",
+   "L3(9차): 끝 분류는 폭을 맞춘 뒤 '>' 로 다시 나눈 마지막 조각이다(없으면 빈 글)")
+ok(kf.core_anchors({"name": "모둠 세트", "categoryLeaf": "식빵／베이글"}, "식빵베이글") == kf.core_anchors({"name": "모둠 세트", "categoryLeaf": "식빵/베이글"}, "식빵베이글")
+   == ["식빵베이글", "식빵", "베이글"]
+   and kf.anchors({"name": "모둠 세트", "categoryLeaf": "식품＞빵＞베이글"}, "x") == kf.anchors({"name": "모둠 세트", "categoryLeaf": "베이글"}, "x") == ["모둠", "베이글"],
+   "L3(9차): 끝 분류의 빗금을 전각으로 적어도 같은 토막으로 나뉘고(핵심어), 경로가 통째로 들어와도 끝 분류만 기준이 된다: %s / %s"
+   % (kf.core_anchors({"name": "모둠 세트", "categoryLeaf": "식빵／베이글"}, "식빵베이글"), kf.anchors({"name": "모둠 세트", "categoryLeaf": "식품＞빵＞베이글"}, "x")))
+_bagel9 = [{"name": "플레인 베이글", "category": "식품 > 빵 > 식빵/베이글", "categoryLeaf": "식빵/베이글"},
+           {"name": "플레인 베이글", "category": "식품 > 빵 > 식빵／베이글", "categoryLeaf": "식빵／베이글"},
+           {"name": "플레인 베이글", "category": "식품＞빵＞식빵／베이글", "categoryLeaf": "식품＞빵＞식빵／베이글"},
+           {"name": "플레인 베이글", "category": "식품 ＞ 빵 ＞ 식빵，베이글"},
+           {"name": "플레인　베이글", "category": "식품>빵>식빵·베이글", "categoryLeaf": "식빵·베이글"}]
+_bg9 = [(p_.get("categoryLeaf") or p_["category"], kf.Gate(p_, "베이글", TODAY).reason("베이글빵"), kf.Gate(p_, "베이글", TODAY).cores) for p_ in _bagel9]
+ok(all(why is None for _, why, _c in _bg9) and len({tuple(c) for _, _w, c in _bg9}) == 1,
+   "L3(9차): 끝 분류 '식빵/베이글' 을 전각 빗금 · 쉼표 · 꺾쇠로 적어도 '베이글빵' 은 같은 상품이고 핵심어도 같다: %s" % _bg9)
+
+# 메인 키워드 자신 — 폭 · 공백 · 대소문자만 다른 것도 같은 말이다. 대조는 Gate.is_main 한 곳.
+_gm9 = kf.Gate({"name": "합성패딩"}, "합성패딩２０", TODAY)
+ok(all(_gm9.is_main(k) for k in ("합성패딩２０", "합성패딩20", "합성패딩 20", "합성 패딩　２０", " 합성패딩20 "))
+   and not any(_gm9.is_main(k) for k in ("합성패딩", "합성패딩200", "", None))
+   and kf.Gate({"name": "x"}, "ABC 원두", TODAY).is_main("ａｂｃ원두") and kf.kw_key(" ＡＢ ㎝ ") == "abcm" == kf._kw("ab cm"),
+   "L3(9차): 메인 키워드와 같은 말인지는 폭 · 공백 · 대소문자를 맞춘 열쇠로 본다(is_main · kw_key)")
+_sp9 = _gm9.split([{"keyword": "합성패딩２０"}, {"keyword": "합성패딩20"}, {"keyword": "합성패딩 20"}])
+ok(_sp9 == ([], []), "L3(9차): 메인 키워드 자신은 어느 표기로 들어와도 통과 · 탈락 어느 쪽에도 넣지 않는다: %s" % (_sp9,))
+ok(kf.text_key(" ＢＥＳＴ 냄비 ２０㎝ ") == " best 냄비 20cm " and kf.text_key(None) == "", "L3(9차): text_key 는 폭 · 대소문자만 맞추고 공백은 둔다")
+
+# 구조 — 상품 정보를 원문 그대로 읽는 자리가 다시 생기면 이 시험이 묻는다(상품명 · 스토어 · 분류는 _pf, 태그는 _tags 로만 읽는다).
+_src9 = open(os.path.join(os.path.dirname(os.path.abspath(kf.__file__)), "keyword_fit.py"), encoding="utf-8").read()
+_reads9 = [ln.strip() for ln in _src9.splitlines() if re.search(r"(?<![.\w])product(?:\s+or\s+\{\}\))?\s*(?:\.get\(|\[)", ln)]
+ok(len(_reads9) == 2 and any("_nfkc(" in ln for ln in _reads9) and any('"tags"' in ln for ln in _reads9),
+   "L3(9차 · 구조): 상품 정보를 읽는 줄은 _pf 와 _tags 둘뿐이다: %s" % _reads9)
+# 낱말 목록도 같은 꼴 — 목록의 말을 판정에 쓰는 꼴(_kw)로 바꾼 것이 그 목록에 있어야 한다(폭이 다른 말이 목록에 들어오면 영영 맞지 않는다).
+def _flat9(o):
+    if isinstance(o, str):
+        yield o
+    elif isinstance(o, dict):
+        for k_, v_ in o.items():
+            for x in _flat9(k_):
+                yield x
+            for x in _flat9(v_):
+                yield x
+    elif isinstance(o, (tuple, list, set, frozenset)):
+        for v_ in o:
+            for x in _flat9(v_):
+                yield x
+
+
+_LISTS9 = ("GENERIC_MODIFIERS", "NOISE_WORDS", "INFO_INTENT_WORDS", "SEASON_WORDS", "OTHER_FORM_WORDS", "_FORM_SAME_SPELLING", "_FORM_KINDS",
+           "_BRAND_SUFFIXES", "MEAT_KINDS", "AUDIENCE_GROUPS", "NOODLE_WORDS", "NONFOOD_HEADS", "NOODLE_SIDE_HEADS",
+           "FOOD_CATEGORY_MARKS", "NONFOOD_TOP_CATEGORIES", "NONFOOD_CATEGORY_MARKS")
+_off9 = [(n, w) for n in _LISTS9 for ws in [list(_flat9(getattr(kf, n)))] for w in ws if kf._kw(w) not in ws]
+ok(not _off9 and all(len(list(_flat9(getattr(kf, n)))) >= 3 for n in _LISTS9), "L3(9차 · 구조): 낱말 목록은 판정에 쓰는 꼴로 적혀 있다: %s" % _off9)
+
+# 판정기 전체 — 상품명 · 분류 · 스토어 · 태그 · 메인 키워드 · 후보를 저마다 전각으로 바꿔도 사유가 같다.
+_CASES9 = [({"name": "사각/냄비"}, "사각냄비", "냄비"), ({"name": "사각,냄비 (20cm) [스텐]"}, "사각냄비", "스텐냄비"),
+           ({"name": "사각,냄비 (20cm) [스텐]"}, "사각냄비", "라면 사각냄비 20cm"), ({"name": "합성컵", "category": "스포츠/레저 > 합성식품"}, "합성컵", "라면합성컵"),
+           ({"name": "합성컵", "category": "식품 > 합성식품"}, "합성컵", "라면합성컵"),
+           ({"name": "플레인 베이글 6개입", "category": "식품 > 빵 > 식빵/베이글", "categoryLeaf": "식빵/베이글"}, "베이글", "베이글빵"),
+           ({"name": "플레인 베이글 6개입", "category": "식품 > 빵 > 식빵/베이글", "categoryLeaf": "식빵/베이글"}, "베이글", "크림치즈베이글"),
+           ({"name": "ABC Coffee 원두 1kg (홀빈/분쇄)", "store": "ABC Roasters", "tags": ["홀빈", "abc원두"]}, "abc 원두 1kg", "홀빈 원두"),
+           ({"name": "ABC Coffee 원두 1kg (홀빈/분쇄)", "store": "ABC Roasters", "tags": ["홀빈", "abc원두"]}, "abc 원두 1kg", "xyz 원두"),
+           ({"name": "한우 곰탕 500g/2팩", "category": "식품 > 축산물 > 가공식품"}, "곰탕", "닭곰탕"),
+           ({"name": "한우 곰탕 500g/2팩", "category": "식품 > 축산물 > 가공식품"}, "곰탕", "한우곰탕 500g")]
+
+
+def _w9(prod, f):
+    return {k_: ([f(t) for t in v_] if isinstance(v_, list) else f(v_)) for k_, v_ in prod.items()}
+
+
+_inv9 = [(p_, m, c, f.__name__, where) for p_, m, c in _CASES9 for f in (_wide9, _punct9, _wide8, str.upper)
+         for where, (pp, mm, cc) in (("상품", (_w9(p_, f), m, c)), ("메인", (p_, f(m), c)), ("후보", (p_, m, f(c))), ("모두", (_w9(p_, f), f(m), f(c))))
+         if kf.Gate(pp, mm, TODAY).reason(cc) != kf.Gate(p_, m, TODAY).reason(c)]
+ok(len(_CASES9) >= 10 and not _inv9, "L3(9차): 상품 정보 · 메인 키워드 · 후보 어느 쪽을 전각 · 대문자로 바꿔 적어도 판정기의 사유가 같다: %s" % _inv9[:6])
+ok({kf.Gate(p_, m, TODAY).reason(c) for p_, m, c in _CASES9} >= {None, "other_form", "other_variety"},
+   "L3(9차): 위 시험 줄에는 통과와 탈락이 함께 들어 있다(한쪽만 보는 시험이 아니다): %s" % [kf.Gate(p_, m, TODAY).reason(c) for p_, m, c in _CASES9])
+
+# 선언한 한계 — 구분 기호 목록(공백 , / · ( ) [ ])은 폭을 맞춘 뒤에도 그대로다. 목록 밖 기호(- + | ㆍ)로만 이어 쓴 상품명은 한 덩어리로 보고,
+#   한 덩어리에서는 메인 키워드와 겹치는 가장 긴 말 하나만 핵심어가 된다 → 관련어 한 줄이 빠진다(빠지는 쪽). 핵심어를 넓히면 엉뚱한 말이 통과한다.
+LIMIT9 = ["사각-냄비", "사각+냄비", "사각|냄비", "사각" + chr(0x318D) + "냄비", "사각_냄비"]
+ok(all(kf.Gate({"name": n}, "사각냄비", TODAY).reason("냄비") == "no_core" for n in LIMIT9),
+   "L3(9차 · 선언한 한계): 목록 밖 기호로 이어 쓴 상품명은 한 덩어리로 본다('냄비' 한 줄이 빠진다) — 이 줄이 깨지면 조건 글의 한계 문장도 함께 고친다: %s"
+   % [(n, kf.Gate({"name": n}, "사각냄비", TODAY).reason("냄비")) for n in LIMIT9])
 
 print(f"keyword_fit: {passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)
