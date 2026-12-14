@@ -1063,8 +1063,10 @@ jobs:
                         m = re.match(r"<\s*(/?)\s*([a-zA-Z0-9]+)", p)
                         if m:
                             out += "<" + m.group(1) + m.group(2) + ">"
+                        elif p.startswith("<!--"):
+                            out += "<!>"
                     else:
-                        out += mask_text(p)
+                        out += "".join(ch if ch.isprintable() and ord(ch) < 0x3000 or "가" <= ch <= "힣" else "U+%04X" % ord(ch) for ch in mask_text(p))
                 return out[:240]
 
 
@@ -1088,6 +1090,15 @@ jobs:
                 has = "관심고객" in html
                 c["「관심고객」 글자 있음"] += 1 if has else 0
                 pm = PLAIN.search(html)
+                if not pm:
+                    bare = re.sub(r"<!--.*?-->", "", html, flags=re.S)
+                    pm2 = PLAIN.search(bare)
+                    if pm2:
+                        c["주석을 걷으면 단순 꼴"] += 1
+                        try:
+                            c["주석 걷은 값과 같은 값" if de.store_fans(html) == int(pm2.group(1).replace(",", "")) else "주석 걷은 값과 다른 값"] += 1
+                        except Exception:
+                            pass
                 plain = int(pm.group(1).replace(",", "")) if pm else None
                 try:
                     new = de.store_fans(html)
