@@ -1121,7 +1121,7 @@ jobs:
                         for ti, tt in enumerate(tks):
                             if tt[0] != "T" or "관심고객수" not in tt[1]:
                                 continue
-                            okm = bool(de._FANS_TEXT_RX.fullmatch(de._clean_text(tt[1])))
+                            okm = bool(de._FANS_TEXT_RX.fullmatch(tt[1]))
                             back = [x for x in (tk(u) for u in tks[max(0, ti - 10):ti]) if x][-6:]
                             fwd = [x for x in (tk(u) for u in tks[ti + 1:ti + 14]) if x][:7]
                             head = ("꼴맞음" if okm else "꼴아님") + (" 안보임" if tt[2] else "")
