@@ -16,7 +16,8 @@
   4 low_overlap       상품명·태그·카테고리와 글자 겹침 부족
   5 season_passed     시즌어인데 생성일 기준 2~75일 창 밖('빼빼로데이' ← 11/13)
   6 competitor_brand  타사 스토어·브랜드명 포함        ('예시네무뼈닭발')
-  7 other_form        다른 형태 상품                   ('토마토주스' ← 방울토마토)
+  7 other_form        다른 형태 상품                   ('토마토주스' ← 방울토마토 · '사리곰탕' ← 곰탕)
+  ─ other_variety     같은 종류의 다른 상품            ('화이트초콜릿' ← 파베초콜릿 · '닭곰탕' ← 한우곰탕)
   ─ 통과한 것 중 —
   8 info_intent       정보 탐색어 — 공략 키워드(상품명·광고)에서만 빼고 groups.info 로 보낸다
 
@@ -30,8 +31,9 @@ import unicodedata
 from datetime import date, datetime
 
 #: 판정 규칙이 바뀌면 올린다(묶음에 함께 저장 — 어느 규칙으로 걸렀는지 나중에 안다).
-GATE_VERSION = 3   # 2: 같은 종류의 다른 상품(other_variety) · 시즌어는 상품명 처방에서 뺌(2026-11-16)
+GATE_VERSION = 4   # 2: 같은 종류의 다른 상품(other_variety) · 시즌어는 상품명 처방에서 뺌(2026-11-16)
                    # 3: 다른 형태 판정 — 같은 형태의 다른 표기(주스·쥬스) · 끝 분류가 그 종류일 때의 종류 이름 꼬리('베이글빵')(2026-11-22)
+                   # 4: 메인 키워드를 품은 말이라도 주재료·먹는 대상·면 이름이 다르면 다른 상품('닭곰탕' ← 한우곰탕)(2026-12-14)
 
 REASONS = {
     "modifier_only": "수식어만 남음",
@@ -95,6 +97,30 @@ _FORM_KINDS = {
     "차": ("보이", "루이보스", "캐모마일", "카모마일", "페퍼민트", "히비스커스", "얼그레이", "우롱", "자스민", "재스민", "다즐링", "마테"),
     "떡": ("인절미", "송편", "백설기", "절편"),
 }
+# ── 메인 키워드를 통째로 품었어도 다른 상품인 말 (2026-12-14 영업팀 요청) ──────────────────────────
+#   한우곰탕 판매자 제안서에 '닭곰탕'(월 35,010)이 공략 1순위로, '사리곰탕'·'아이곰탕'이 그 뒤로 올라왔다.
+#   「메인 키워드를 품은 말은 통과」(부록 B · '플레인베이글')는 그대로 두고, **붙은 말**이 아래 셋 중 하나일 때만 다른 상품으로 본다.
+#   ⛔ 금지어 목록이 아니다 — 판정은 언제나 상품 쪽(상품명·스토어명·태그·카테고리)과의 대조다. 그 말이 상품 쪽에 있으면 통과한다.
+#   ① 주재료(고기)가 서로 다르다 — 상품 쪽에 주재료가 적혀 있고('한우'), 후보가 **다른** 주재료('닭')를 붙였다.
+#      ⚠️ 상품 쪽에 주재료가 없으면 판정하지 않는다(모르는 것을 「다르다」고 하지 않는다).
+#   ② 먹는 대상이 다르다 — 아기·강아지처럼 대상을 바꾸는 말이 붙었는데 상품 쪽에 그 대상이 없다('아이곰탕').
+#   ③ 면·라면 이름이다 — 면을 뜻하는 말이 붙었는데 상품 쪽에 없다('사리곰탕' 은 라면이다).
+#   한 글자 말('닭'·'소'·'면')은 글자 겹침 오탐이 커서 **붙은 말이 정확히 그 글자일 때만** 본다.
+MEAT_KINDS = (
+    ("소", ("한우", "소고기", "쇠고기", "육우", "소")),
+    ("돼지", ("흑돼지", "돼지", "한돈", "돈육", "돈")),
+    ("닭", ("토종닭", "닭고기", "치킨", "영계", "닭")),
+    ("오리", ("오리",)),
+    ("염소·양", ("흑염소", "염소", "양고기", "양")),
+)
+#: 먹는 대상 — 같은 묶음 안의 말은 같은 대상이다(상품 쪽에 '강아지'가 있으면 '애견○○'도 같은 상품).
+AUDIENCE_GROUPS = (
+    ("아기", "아이", "유아", "어린이", "이유식"),
+    ("강아지", "반려견", "애견", "펫"),
+    ("고양이", "반려묘"),
+)
+NOODLE_WORDS = ("컵라면", "칼국수", "사리", "라면", "국수", "우동", "면")
+
 _UNIT_RX = re.compile(r"\d+(?:\.\d+)?\s*(?:kg|g|ml|l|개입|개|팩|병|box|박스|인분|매|장|cm|mm)?", re.I)
 _SPLIT_RX = r"[\s,/·()\[\]]+"
 
@@ -353,6 +379,77 @@ def is_other_variety(candidate, product: dict, keyword: str, cores) -> bool:
     return any(pc and pc not in ctx for pc in pieces)
 
 
+def _attached_pieces(candidate, keyword: str):
+    """후보가 메인 키워드를 통째로 품었을 때 그 앞뒤에 붙은 말(수식어·시즌어·정보 탐색어는 뗀 뒤). 품지 않았으면 None."""
+    main = strip_modifiers(keyword) or nospace(keyword)
+    c = strip_modifiers(candidate)
+    if not main or not c or main not in c or c == main:
+        return None
+    for w, _ in SEASON_WORDS:
+        c = c.replace(w, "")
+    for w in sorted(INFO_INTENT_WORDS, key=len, reverse=True):
+        c = c.replace(w, "")
+    i = c.find(main)
+    if i < 0:
+        return None
+    return [pc for pc in (c[:i], c[i + len(main):]) if pc]
+
+
+def _word_hit(piece: str, words) -> str:
+    """붙은 말이 사전의 말인가 — 두 글자 이상은 포함, 한 글자는 정확히 같을 때만. 맞은 말을 돌려준다(없으면 '')."""
+    for w in sorted(words, key=len, reverse=True):
+        if (len(w) >= 2 and w in piece) or piece == w:
+            return w
+    return ""
+
+
+def _meat_kind_of_piece(piece: str) -> str:
+    for kind, words in MEAT_KINDS:
+        if _word_hit(piece, words):
+            return kind
+    return ""
+
+
+def _meat_kinds_of_product(ctx: str, main: str) -> set:
+    """상품 쪽에 적힌 주재료 — 두 글자 이상은 글자 포함, 한 글자('닭'·'소')는 메인 키워드 바로 앞에 붙어 있을 때만('닭곰탕')."""
+    out = set()
+    for kind, words in MEAT_KINDS:
+        for w in words:
+            if (len(w) >= 2 and w in ctx) or (len(w) == 1 and main and (w + main) in ctx):
+                out.add(kind)
+                break
+    return out
+
+
+def other_item_with_main(candidate, product: dict, keyword: str):
+    """메인 키워드를 통째로 품은 말인데도 다른 상품인가 — 사유 코드(other_variety · other_form) 또는 None.
+
+    ① 주재료(고기)가 상품 쪽과 다르다 → other_variety   ('닭곰탕' ← 한우곰탕 · 상품 쪽 주재료를 알 때만)
+    ② 먹는 대상이 다르다           → other_variety   ('아이곰탕' · '강아지육포' ← 상품 쪽에 그 대상이 없음)
+    ③ 면·라면 이름이다             → other_form      ('사리곰탕' · '곰탕라면' ← 상품 쪽에 면이 없음)
+    """
+    pieces = _attached_pieces(candidate, keyword)
+    if not pieces:
+        return None
+    main = strip_modifiers(keyword) or nospace(keyword)
+    ctx = _context(product)
+    own_kinds = _meat_kinds_of_product(ctx, main)
+    for pc in pieces:
+        if pc in ctx:
+            continue   # 붙은 말이 상품 쪽에 그대로 있다 — 같은 상품을 부르는 말
+        kind = _meat_kind_of_piece(pc)
+        if kind and own_kinds and kind not in own_kinds:
+            return "other_variety"
+        grp = next((g for g in AUDIENCE_GROUPS
+                    if any(pc == w or pc == w + "용" or (len(w) >= 3 and w in pc) for w in g)), None)
+        if grp and not any(w in ctx for w in grp):
+            return "other_variety"
+        noodle = _word_hit(pc, NOODLE_WORDS)
+        if noodle and noodle not in ctx and noodle not in main:
+            return "other_form"
+    return None
+
+
 def name_worthy(candidate) -> bool:
     """「상품명에 넣을 말」로 처방해도 되는가 — 시즌어는 며칠 뒤 지나가므로 상품명에는 넣지 않는다(광고·공략 키워드로는 쓴다)."""
     return season_word(candidate) is None and not is_info_intent(candidate)
@@ -392,7 +489,7 @@ class Gate:
             return "other_form"
         if is_other_variety(kw, self.product, self.keyword, self.cores):
             return "other_variety"
-        return None
+        return other_item_with_main(kw, self.product, self.keyword)
 
     def ok(self, kw) -> bool:
         return self.reason(kw) is None

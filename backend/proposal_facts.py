@@ -28,7 +28,19 @@ KST = timezone(timedelta(hours=9))
 #: 2 (2026-11-16) — 키워드 적합도 판정(keyword_fit) 도입: targets·groups·golden·rows 는 통과분만,
 #:   탈락은 keywords.excluded(사유 코드 · 검색량 상위만) · 문장 검사용 전체 목록은 keywords.banned ·
 #:   판정 정보는 keywords.gate · 인기어·급상승어에 fit 표시.
-FACTS_VERSION = 2
+#: 3 (2026-12-14 영업팀 요청) — 「자료를 못 받은 것」과 「재 보니 없는 것」을 가른다:
+#:   · market.available — 쇼핑 경쟁 상품 자료를 받았는가. 못 받았으면 rank.status 는 「미노출」이 아니라 「미확인」(reason no_market_data).
+#:   · flags.exposureGap · flags.weakest — 순위를 모르면 None(「유입이 가장 약하다」고 단정하지 않는다) · flags.rankKnown · flags.marketData.
+#:   · keywords.targetsMissingInName — 상품명을 알 때만(모르는 상품명에 「없다」고 하지 않는다). 상품명은 상세 HTML(og:title)에서도 읽는다.
+#:   · datalab.months · weekday — 네이버 통합검색 추이(searchTrend)가 먼저다(monthsSource · weekdaySource = search | shopping).
+#:     분류를 못 읽어 기본 분류(생활/건강)로 잰 쇼핑인사이트(categoryDefaulted)와 달 수가 모자란 추이는 쓰지 않는다.
+#:   · interest — 스토어 관심고객수(알림받기) · 상품 찜 수.
+#:   · rank.searched — 순위를 실제로 찾아본 깊이(ranking.searched_depth).
+FACTS_VERSION = 3
+
+#: 쇼핑인사이트 월별 추이를 「추이」로 볼 최소 달 수 — 그보다 적으면 수집 빈칸으로 본다(12/14 실측: 기본 분류에서 2개 달만 100 으로 왔다).
+MIN_TREND_MONTHS = 6
+_WEEKDAYS = ("월", "화", "수", "목", "금", "토", "일")
 
 #: 정보성(알아보는) 검색어 표지 — 구매까지 거리가 먼 말. 광고보다 체험단·블로그로 간다.
 _INFO_MARKERS = ("추천", "후기", "비교", "순위", "종류", "효능", "효과", "방법", "차이", "만들기",
@@ -246,8 +258,34 @@ def _detail(html_detail):
     }
 
 
-def _rank(advertiser, screen):
-    """순위 — 보고서가 **찾아낸** 값만. 못 찾았으면 「미노출」, 아예 안 쟀으면 None."""
+def market_available(advertiser, shop_products=None):
+    """쇼핑 경쟁 상품 자료를 받았는가 — True · False · None(광고주 분석을 아예 안 돌림).
+
+    서버가 알려 주면(market_data_available · 2026-11-16) 그 값. 옛 자료는 「1페이지에서 본 상품 수」로 가린다
+    (0개를 보고 「순위에 없다」고 할 수는 없다)."""
+    adv = _d(advertiser)
+    if not adv:
+        return None
+    flag = adv.get("market_data_available")
+    if isinstance(flag, bool):
+        return flag
+    rk = _d(adv.get("ranking"))
+    if _l(_d(adv.get("competitor_comparison")).get("items")) or _l(shop_products):
+        return True
+    if (to_int(rk.get("total_searched")) or 0) > 0 or (to_int(rk.get("current_rank")) or 0) > 0:
+        return True
+    return False
+
+
+def _rank(advertiser, screen, market=None):
+    """순위 — 보고서가 **찾아낸** 값만.
+
+    · 찾았다                      → 「노출」
+    · 경쟁 상품을 받아 찾아봤는데 없다 → 「미노출」(searched = 찾아본 깊이)
+    · 경쟁 상품 자료를 못 받았다      → 「미확인」(reason no_market_data) — 안 잰 것을 「없다」고 하지 않는다
+      (2026-12-14: 자료 없는 분석 24건이 전부 「미노출 · 결손 큼」으로 제안서에 나갔다)
+    · 광고주 분석을 안 돌렸다         → 「미확인」(reason not_measured)
+    """
     adv = _d(advertiser)
     rk = _d(adv.get("ranking"))
     seo = _d(_d(_d(screen).get("seo")).get("scores"))
@@ -255,14 +293,17 @@ def _rank(advertiser, screen):
     rank = to_int(rk.get("current_rank"))
     if rank is None:
         rank = to_int(detail.get("current_rank"))
+    depth = to_int(rk.get("searched_depth")) or to_int(rk.get("total_searched"))
+    depth = depth if depth and depth > 0 else None
     if rank is not None and rank > 0:
         return {"status": "노출", "rank": rank, "page": to_int(rk.get("page_number")) or ((rank - 1) // 40 + 1),
-                "searched": to_int(rk.get("total_searched"))}
-    if rk or adv:
-        searched = to_int(rk.get("total_searched"))
-        return {"status": "미노출", "rank": None, "page": None,
-                "searched": searched if searched and searched > 0 else None}
-    return {"status": "미확인", "rank": None, "page": None, "searched": None}
+                "searched": depth}
+    if market is None:
+        market = market_available(adv)
+    if market is True:
+        return {"status": "미노출", "rank": None, "page": None, "searched": depth}
+    return {"status": "미확인", "rank": None, "page": None, "searched": None,
+            "reason": "no_market_data" if market is False else "not_measured"}
 
 
 def month_name(label):
@@ -277,42 +318,97 @@ def month_name(label):
     return f"{y}년 {mo}월"
 
 
-def _datalab(dl, gate=None):
+def _month_label(ym):
+    """'2025-11' → '25.11'(장표 축 글자 — 해가 바뀌어도 어느 해인지 보인다)."""
+    m = re.match(r"^(\d{4})-(\d{1,2})", str(ym or ""))
+    return f"{m.group(1)[2:]}.{int(m.group(2))}" if m else ""
+
+
+def _search_trend(st):
+    """서버가 붙인 네이버 통합검색 추이(bundle.searchTrend) → (월별 [[표기, 지수]], 요일 [[요일, 지수]]).
+
+    월별 — 끝난 13개월(가장 많은 달 = 100). 요일 — 최근 28일(4주)의 요일 평균을 가장 많은 요일 = 100 으로.
+    날이 모자라거나 요일이 하나라도 비면 요일은 쓰지 않는다."""
+    st = _d(st)
+    months = []
+    for m in _l(st.get("months")):
+        m = _d(m)
+        lab, val = _month_label(m.get("month")), to_float(m.get("ratio"))
+        if lab and val is not None:
+            months.append([lab, round(val, 1)])
+    if months and max(v for _, v in months) <= 0:
+        months = []
+    by = {i: [] for i in range(7)}
+    for d in _l(st.get("days")):
+        d = _d(d)
+        val = to_float(d.get("ratio"))
+        try:
+            wd = datetime.strptime(str(d.get("date"))[:10], "%Y-%m-%d").weekday()
+        except Exception:
+            continue
+        if val is not None and val >= 0:
+            by[wd].append(val)
+    days = []
+    if all(len(v) >= 2 for v in by.values()):
+        avg = [sum(v) / len(v) for v in (by[i] for i in range(7))]
+        mx = max(avg)
+        if mx > 0:
+            days = [[_WEEKDAYS[i], round(avg[i] / mx * 100, 1)] for i in range(7)]
+    return months, days
+
+
+def _datalab(dl, gate=None, search_trend=None):
     """⚠️ categoryPopular·rising 은 **카테고리 전체 지표**라 그대로 두되, 항목마다 ``fit``(이 상품에 맞는 말인가)을
-    붙인다. 장표 표는 그대로 그리고, 문장은 fit 인 것만 말한다(11/13 사고: 인기어 1위 '빼빼로데이'를 「상품명에 넣으라」고 썼다)."""
+    붙인다. 장표 표는 그대로 그리고, 문장은 fit 인 것만 말한다(11/13 사고: 인기어 1위 '빼빼로데이'를 「상품명에 넣으라」고 썼다).
+
+    ⚠️ 2026-12-14 — 월별·요일 추이는 **네이버 통합검색**(search_trend)이 먼저다. 영업팀이 말하는 「검색량」이 그것이고,
+       쇼핑인사이트는 상품 분류를 알아야 나오는 「쇼핑 클릭」 지수다. 분류를 못 읽어 기본 분류(생활/건강)로 잰 값
+       (``categoryDefaulted``)은 통째로 쓰지 않는다 — 곰탕이 「5월·9월에 가장 높다」로 나간 원인이다."""
     dl = _d(dl)
+    defaulted = bool(dl.get("categoryDefaulted"))
 
     def fit(kw):
         if gate is None:
             return None
         return nospace(kw) == gate.main_ns or gate.ok(kw)
-    tr = _d(dl.get("trend"))
-    months = []
-    for m in _l(tr.get("months")):
-        m = _d(m)
-        lab, val = _clean(m.get("label") or m.get("period")), to_float(m.get("ratio"))
-        if lab and val is not None:
-            months.append([lab, round(val, 1)])
+    s_months, s_days = _search_trend(search_trend)
+    months, months_src = [], None
+    if s_months:
+        months, months_src = s_months, "search"
+    elif not defaulted:
+        tr = _d(dl.get("trend"))
+        for m in _l(tr.get("months")):
+            m = _d(m)
+            lab, val = _clean(m.get("label") or m.get("period")), to_float(m.get("ratio"))
+            if lab and val is not None:
+                months.append([lab, round(val, 1)])
+        if len(months) < MIN_TREND_MONTHS:
+            months = []
+        months_src = "shopping" if months else None
     peak = None
     if months:
         mx = max(v for _, v in months)
         peak = [l for l, v in months if v == mx]
-    wd = _d(dl.get("weekday"))
-    days = []
-    for d in _l(wd.get("days")):
-        d = _d(d)
-        lab, val = _clean(d.get("label")), to_float(d.get("index"))
-        # ⚠️ 0 은 「수집 빈칸」으로 본다(보고서 토·일 0 사례) — 0 인 날을 「검색 없음」으로 그리지 않는다.
-        if lab and val is not None and val > 0:
-            days.append([lab, round(val, 1)])
-    if days:
-        mx = max(v for _, v in days)
-        days = [[l, round(v / mx * 100, 1)] for l, v in days]
+    days, days_src = [], None
+    if s_days:
+        days, days_src = s_days, "search"
+    elif not defaulted:
+        wd = _d(dl.get("weekday"))
+        for d in _l(wd.get("days")):
+            d = _d(d)
+            lab, val = _clean(d.get("label")), to_float(d.get("index"))
+            # ⚠️ 0 은 「수집 빈칸」으로 본다(보고서 토·일 0 사례) — 0 인 날을 「검색 없음」으로 그리지 않는다.
+            if lab and val is not None and val > 0:
+                days.append([lab, round(val, 1)])
+        if days:
+            mx = max(v for _, v in days)
+            days = [[l, round(v / mx * 100, 1)] for l, v in days]
+        days_src = "shopping" if days else None
     peak_day = max(days, key=lambda x: x[1])[0] if days else None
-    g = _d(dl.get("gender"))
-    ages = [{"label": _clean(a.get("label")), "ratio": to_float(a.get("ratio"))}
-            for a in map(_d, _l(_d(dl.get("age")).get("ages"))) if _clean(a.get("label"))]
-    ck = _d(dl.get("categoryKeywords"))
+    g = {} if defaulted else _d(dl.get("gender"))
+    ages = [] if defaulted else [{"label": _clean(a.get("label")), "ratio": to_float(a.get("ratio"))}
+                                 for a in map(_d, _l(_d(dl.get("age")).get("ages"))) if _clean(a.get("label"))]
+    ck = {} if defaulted else _d(dl.get("categoryKeywords"))
     popular = [{"keyword": _clean(p.get("keyword")), "volume": to_int(p.get("volume")), "growth": to_float(p.get("growth")),
                 "fit": fit(_clean(p.get("keyword")))}
                for p in map(_d, _l(ck.get("popular"))) if _clean(p.get("keyword"))]
@@ -323,12 +419,16 @@ def _datalab(dl, gate=None):
     return {
         "months": months, "peakMonths": peak, "avgIndex": avg,
         "peakMonthNames": [month_name(x) for x in (peak or [])],
+        "monthsSource": months_src,
         "weekday": days, "peakDay": peak_day,
+        "weekdaySource": days_src,
         "gender": ({"male": to_float(g.get("male")), "female": to_float(g.get("female"))}
                    if g.get("male") is not None else None),
         "ages": ages or None,
         "categoryPopular": popular[:8], "rising": rising[:5],
         "categoryBasis": _clean(ck.get("basis")) or None,
+        # 상품 분류를 못 읽어 기본 분류로 잰 쇼핑인사이트였는가 — 그랬으면 성별·연령·분류 인기어는 비어 나간다
+        "categoryDefaulted": defaulted,
     }
 
 
@@ -376,18 +476,36 @@ def _competitors(advertiser, shop_products):
             "minPrice": min(prices), "maxPrice": max(prices)}
 
 
-def _seo(screen):
+def _seo(screen, rank_known=True):
+    """SEO 진단(화면 SEO 칸이 받은 /api/seo/analyze 그대로).
+
+    ⚠️ 2026-12-14 — SEO 진단은 상품명·순위를 못 받아도 0점으로 두고 돈다. 그때 나오는 두 문장은 사실이 아니다:
+       · 상품명을 못 읽었는데 「상품명이 너무 짧습니다」(글자 수 0 을 짧다고 읽음)
+       · 순위를 못 쟀는데 「200위 내 미노출」
+       그 둘은 제안서에 싣지 않고, 점수가 그런 채로 계산됐다는 것(partial)을 알린다. 점수 자체는 보고서 숫자 그대로다.
+       진단 상세(scores.detail)가 없는 옛 자료는 종전 그대로(상품명을 읽은 것으로 본다)."""
     seo = _d(_d(screen).get("seo"))
-    total = to_int(_d(seo.get("scores")).get("total"))
+    scores = _d(seo.get("scores"))
+    total = to_int(scores.get("total"))
     if total is None:
         return None
+    name_seen = to_int(_d(scores.get("detail")).get("title_length")) != 0
     sug = []
     for s in _l(seo.get("suggestions")):
         t = _clean(s.get("text") if isinstance(s, dict) else s, 90)
-        if t:
-            sug.append(t)
-    return {"score": total, "label": "양호" if total >= 70 else "보통" if total >= 40 else "개선 필요",
-            "suggestions": sug[:4]}
+        if not t:
+            continue
+        if not name_seen and "상품명이 너무 짧습니다" in t:
+            continue
+        if not rank_known and "미노출" in t:
+            continue
+        sug.append(t)
+    out = {"score": total, "label": "양호" if total >= 70 else "보통" if total >= 40 else "개선 필요",
+           "suggestions": sug[:4]}
+    missing = ([] if name_seen else ["상품명"]) + ([] if rank_known else ["순위"])
+    if missing:
+        out["partial"] = missing
+    return out
 
 
 def _bid(screen):
@@ -428,7 +546,10 @@ def _product(bundle, html_detail, advertiser, analysis):
     pi = _d(_d(advertiser).get("product_info"))
     tp = _d(_d(analysis).get("targetProductInfo"))
     rd = _d(_d(html_detail).get("reviewData"))
-    name = _clean(bundle.get("productName") or pi.get("product_name") or tp.get("product_name"))
+    # 상품명 — 보고서가 찾은 것 → 광고주 분석 → 키워드 분석 → 상세 HTML 의 og:title(2026-12-14 가산:
+    # 경쟁 상품 자료를 못 받으면 앞의 셋이 모두 비어, 판정과 처방이 상품명 없이 돌았다).
+    name = _clean(bundle.get("productName") or pi.get("product_name") or tp.get("product_name")
+                  or _d(html_detail).get("productName"))
     price = to_int(pi.get("price")) or to_int(tp.get("price")) or to_int(rd.get("price"))
     # 업종 — 상품 페이지 → 광고주 분석(productId 로 맞춘 상품) → 키워드 분석 순.
     # ⚠️ 신고 #301(2026-10-30): 상품 페이지에서 못 읽으면 광고주 분석이 받아 둔 업종을 안 보고 「업종 미확인」이 됐다.
@@ -447,6 +568,28 @@ def _seller_tags(html_detail, pi):
         if tags:
             return list(dict.fromkeys(tags))[:20]
     return []
+
+
+def category_levels(bundle):
+    """인계 자료의 상품 분류 단계(대 · 중 · 소 …) — 상세페이지 → 광고주 분석 → 키워드 분석 순. 모르면 [].
+    서버가 쇼핑인사이트를 올바른 분류로 다시 받을 때 쓴다(proposal_v3)."""
+    b = _d(bundle)
+    path = _product(b, _d(b.get("htmlDetail")), _d(b.get("advertiser")), _d(b.get("analysis"))).get("category") or ""
+    return [x for x in (s.strip() for s in path.split(" > ")) if x]
+
+
+def _interest(html_detail):
+    """고객 관심 — 스토어 관심고객수(「알림받기」를 누른 고객 수)와 이 상품의 찜 수. 둘 다 못 읽었으면 None.
+    ⚠️ 0 도 값이다(재 보니 0). 못 읽은 것만 None."""
+    hd = _d(html_detail)
+
+    def cnt(v):
+        n = None if isinstance(v, bool) else to_int(v)
+        return n if n is not None and n >= 0 else None
+    fans, wish = cnt(hd.get("storeFans")), cnt(_d(hd.get("reviewData")).get("wishCount"))
+    if fans is None and wish is None:
+        return None
+    return {"storeFans": fans, "wish": wish}
 
 
 def _competitor_names(advertiser, shop_products):
@@ -527,8 +670,11 @@ def build(bundle, now=None):
     groups = group_keywords(rows, targets, main["keyword"])
     head = name_keyword_head(product["name"])
     # 상품명 처방 — 시즌어('수능초콜릿')는 며칠 뒤 지나가므로 상품명에 넣으라고 하지 않는다(공략·광고 키워드로는 남긴다).
-    targets_missing = [r["keyword"] for r in targets[:2] if keyword_fit.name_worthy(r["keyword"])
-                       and nospace(r["keyword"]) not in nospace(head)]
+    # ⚠️ 상품명을 모르면 처방하지 않는다 — 모르는 상품명에 「○○가 없다」고 쓰던 것을 막는다(2026-12-14).
+    targets_missing = ([r["keyword"] for r in targets[:2] if keyword_fit.name_worthy(r["keyword"])
+                        and nospace(r["keyword"]) not in nospace(head)] if product["name"] else [])
+    market = market_available(adv, b.get("shopProducts"))
+    rank_fact = _rank(adv, screen, market)
 
     rel = _d(b.get("related"))
     golden = [r for r in rows if r["golden"]]
@@ -563,9 +709,11 @@ def build(bundle, now=None):
         },
         "review": _review(hd, b.get("htmlReview")),
         "detail": _detail(hd),
-        "seo": _seo(screen),
-        "rank": _rank(adv, screen),
-        "datalab": _datalab(b.get("datalab"), gate),
+        "seo": _seo(screen, rank_known=rank_fact.get("status") != "미확인"),
+        "market": {"available": market},
+        "rank": rank_fact,
+        "datalab": _datalab(b.get("datalab"), gate, b.get("searchTrend")),
+        "interest": _interest(hd),
         "entry": _strategies(adv),
         "competitors": _competitors(adv, b.get("shopProducts")),
         "bid": _bid(screen),
@@ -576,17 +724,35 @@ def build(bundle, now=None):
 
 
 def flags(f):
-    """화면·문장이 함께 쓰는 판정 — 갈리지 않게 한 곳에서."""
+    """화면·문장이 함께 쓰는 판정 — 갈리지 않게 한 곳에서.
+
+    ⚠️ 판본 3 — 모르는 것은 None 이다. 순위를 못 쟀으면 exposureGap 은 None 이고, 「가장 약한 단계」(weakest)는
+       **확인된 단계 안에서만** 고른다(확인된 약점이 없으면 None). 종전에는 순위를 못 재도 「유입이 가장 약하다」가 나갔다."""
     rank = _d(f.get("rank"))
     rv = _d(f.get("review"))
     dt = _d(f.get("detail"))
     kw = _d(f.get("keywords"))
-    exposure_gap = rank.get("status") != "노출" or (rank.get("rank") or 999) > 40
+    status = rank.get("status")
+    rank_known = status in ("노출", "미노출")
+    exposure_gap = (status != "노출" or (rank.get("rank") or 999) > 40) if rank_known else None
+    trust_known = rv.get("count") is not None
+    detail_known = dt.get("score") is not None
     trust_ok = (rv.get("count") or 0) >= 30 and (rv.get("rating") or 0) >= 4.5
     detail_ok = (dt.get("score") or 0) >= 70
-    weakest = "유입" if exposure_gap else ("신뢰" if not trust_ok else ("구매" if not detail_ok else "재구매"))
+    if exposure_gap:
+        weakest = "유입"
+    elif trust_known and not trust_ok:
+        weakest = "신뢰"
+    elif detail_known and not detail_ok:
+        weakest = "구매"
+    elif rank_known and trust_known and detail_known:
+        weakest = "재구매"
+    else:
+        weakest = None
     return {
         "exposureGap": exposure_gap,
+        "rankKnown": rank_known,
+        "marketData": _d(f.get("market")).get("available"),
         "trustOk": trust_ok,
         "detailOk": detail_ok,
         "nameMissesTargets": bool(kw.get("targetsMissingInName")),
@@ -595,4 +761,5 @@ def flags(f):
         "hasSeason": bool(_d(f.get("datalab")).get("months")),
         "hasWeekday": bool(_d(f.get("datalab")).get("weekday")),
         "hasDemographics": bool(_d(f.get("datalab")).get("gender") or _d(f.get("datalab")).get("ages")),
+        "hasInterest": bool(f.get("interest")),
     }

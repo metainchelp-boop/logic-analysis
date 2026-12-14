@@ -1039,6 +1039,56 @@ def get_proposal_search_trend(keyword: str):
     return out
 
 
+def get_proposal_search_days(keyword: str):
+    """통합검색 일간 상대지수 28일(어제까지 꼭 4주) — 맞춤제안서의 요일별 검색 지수에 쓴다(2026-12-14).
+
+    쇼핑인사이트 요일 값은 상품 분류를 알아야 나오는데, 분류를 못 읽은 분석에서는 통째로 비었다.
+    통합검색은 키워드만으로 조회된다. 하루라도 빠지거나 다른 기간이 오면 None(반쪽 자료로 요일을 말하지 않는다)."""
+    keyword = keyword.strip()
+    if not keyword or not DATALAB_SEARCH_CLIENT_ID or not DATALAB_SEARCH_CLIENT_SECRET:
+        return None
+    last = datetime.now(timezone(timedelta(hours=9))).date() - timedelta(days=1)
+    start = last - timedelta(days=27)
+    key = f"proposal-search-days-v1|{last}|{keyword}"
+    cached = _cache_get(key)
+    if cached is not None:
+        return cached
+
+    result = _datalab_search_post(_search_body(keyword, start.isoformat(), last.isoformat(), "date"))
+    if (not isinstance(result, dict) or result.get("startDate") != start.isoformat()
+            or result.get("endDate") != last.isoformat() or result.get("timeUnit") != "date"):
+        return None
+    groups = result.get("results")
+    if not isinstance(groups, list) or len(groups) != 1 or not isinstance(groups[0], dict):
+        return None
+    group = groups[0]
+    if group.get("title") != keyword or group.get("keywords") != [keyword]:
+        return None
+    points = group.get("data")
+    if not isinstance(points, list) or len(points) != 28:
+        return None
+
+    by_day = {}
+    for point in points:
+        if not isinstance(point, dict) or not isinstance(point.get("period"), str):
+            return None
+        ratio = point.get("ratio")
+        if type(ratio) not in (int, float) or not 0 <= ratio <= 100:
+            return None
+        by_day[point["period"]] = ratio
+    dates = [(start + timedelta(days=i)).isoformat() for i in range(28)]
+    if set(by_day) != set(dates):
+        return None
+    shown = [{"date": day, "ratio": round(by_day[day], 1)} for day in dates]
+    if max(point["ratio"] for point in shown) <= 0:
+        return None
+
+    out = {"source": "NAVER_DATALAB_SEARCH", "timeUnit": "date", "keyword": keyword,
+           "startDate": dates[0], "endDate": dates[-1], "days": shown}
+    _cache_set(key, out)
+    return out
+
+
 def _month_shift(year: int, month: int, delta: int):
     index = year * 12 + (month - 1) + delta
     return index // 12, index % 12 + 1

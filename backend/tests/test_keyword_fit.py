@@ -368,7 +368,31 @@ ok('@app.post("/api/keywords/fit")' in src_main and "keyword_fit" in src_main, "
 ok('"excludedTotal": len(excluded)' in src_main, "판정 API 가 탈락 전체 개수를 준다")
 src_cr = open(os.path.join(HERE, "..", "naver_crawler.py"), encoding="utf-8").read()
 ok('"sellerTags"' in src_cr and "def extract_seller_tags" in src_cr, "상세 진단에 판매자 태그 추출")
-ok(kf.GATE_VERSION >= 3, "판정 판본")
+ok(kf.GATE_VERSION >= 4, "판정 판본")
+
+# ───────────── 메인 키워드를 품었어도 다른 상품 (2026-12-14 영업팀 요청 · 한우곰탕 판매자에 '닭곰탕') ─────────────
+D14 = date(2026, 12, 14)
+gg = kf.Gate({"name": "", "store": "예시한우곰탕소머리국밥", "category": "식품 > 냉동/간편조리식품 > 국/탕/찌개",
+              "categoryLeaf": "국/탕/찌개"}, "곰탕", today=D14)
+ok(gg.reason("닭곰탕") == "other_variety", "한우곰탕 집의 닭곰탕 = 주재료가 다른 상품")
+ok(gg.reason("돼지곰탕") == "other_variety", "한우곰탕 집의 돼지곰탕 = 주재료가 다른 상품")
+ok(gg.reason("한우곰탕") is None, "상품 쪽에 있는 주재료는 통과")
+ok(gg.reason("사골곰탕") is None and gg.reason("꼬리곰탕") is None, "부위 이름(사골·꼬리)은 주재료 판정 대상이 아니다")
+ok(gg.reason("냉동곰탕") is None and gg.reason("수제곰탕") is None, "수식어만 붙은 말은 통과")
+ok(gg.reason("아이곰탕") == "other_variety" and gg.reason("아기곰탕") == "other_variety", "먹는 대상이 다른 말(아이·아기)")
+ok(gg.reason("사리곰탕") == "other_form" and gg.reason("곰탕라면") == "other_form", "면·라면 이름은 다른 형태")
+ok(kf.Gate({"name": "진한 곰탕 500g"}, "곰탕", today=D14).reason("닭곰탕") is None,
+   "상품 쪽 주재료를 모르면 「다르다」고 하지 않는다")
+g_dak = kf.Gate({"name": "토종닭 닭곰탕 600g"}, "곰탕", today=D14)
+ok(g_dak.reason("닭곰탕") is None and g_dak.reason("한우곰탕") == "other_variety", "닭곰탕 집에서는 거꾸로 — 닭 통과 · 한우 탈락")
+g_bg = kf.Gate({"name": "플레인 베이글 5개입"}, "베이글", today=D14)
+ok(g_bg.reason("플레인베이글") is None and g_bg.reason("아이스베이글") is None, "부록 B 그대로 — 플레인베이글 통과 · '아이스'는 대상 말이 아니다")
+g_pet = kf.Gate({"name": "강아지 수제 육포 간식"}, "육포", today=D14)
+ok(g_pet.reason("강아지육포") is None and g_pet.reason("애견육포") is None, "상품 쪽에 같은 대상(강아지)이 있으면 애견○○도 통과")
+ok(kf.other_item_with_main("강아지육포", {"name": "수제 한우 육포 100g"}, "육포") == "other_variety", "사람용 육포 집의 강아지육포")
+ok(kf.Gate({"name": "수제 한우 육포 100g"}, "육포", today=D14).reason("강아지육포") is not None, "사람용 육포 집의 강아지육포는 어느 사유로든 탈락")
+ok(kf.Gate({"name": "예시 사리곰탕면 5입"}, "곰탕", today=D14).reason("사리곰탕") is None, "상품 쪽에 면 이름이 있으면 통과")
+ok(kf.other_item_with_main("빼빼로", {"name": "파베초콜릿"}, "초콜릿") is None, "메인 키워드를 품지 않은 말은 이 판정을 받지 않는다")
 
 print(f"keyword_fit: {passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

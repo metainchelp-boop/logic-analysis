@@ -35,8 +35,72 @@ def clean_inputs(raw):
     return out or None
 
 
-def enrich(payload, api_key=None, client=None, now=None):
-    """payload 를 고치지 않고 facts·copy 를 붙인 **새 dict** 를 돌려준다. v3 가 아니면 그대로."""
+#: 쇼핑인사이트를 다시 받을 때 「분류 인기 키워드」 후보로 넘기는 연관 키워드 수(데이터랩은 한 번에 5개씩 · 10개까지 본다).
+REFILL_RELATED = 10
+
+
+def _related_for_refill(payload):
+    rows = []
+    rel = payload.get("related") if isinstance(payload.get("related"), dict) else {}
+    for it in (rel.get("related_keywords") or []):
+        if not isinstance(it, dict) or not str(it.get("keyword") or "").strip():
+            continue
+        vol = proposal_facts.to_int(it.get("totalVolume"))
+        if vol is None:
+            vol = (proposal_facts.to_int(it.get("monthlyPcQcCnt")) or 0) + (proposal_facts.to_int(it.get("monthlyMobileQcCnt")) or 0)
+        rows.append({"keyword": str(it["keyword"]).strip(), "totalVolume": vol})
+    rows.sort(key=lambda r: -(r["totalVolume"] or 0))
+    return rows[:REFILL_RELATED]
+
+
+def add_fetched(out, fetch):
+    """서버가 더 받아 붙이는 자료(2026-12-14 영업팀 요청). ``out`` 을 그 자리에서 채운다. 무엇이 실패해도 예외를 내지 않는다.
+
+    ① searchTrend — 네이버 통합검색 월별 13개월 · 일별 28일. 제안서의 「월별 검색 지수」「요일별 검색 지수」가 이것을 쓴다.
+       (종전: 쇼핑인사이트만 썼고, 상품 분류를 못 읽으면 기본 분류로 재서 곰탕이 「5월·9월」로 나갔다.)
+    ② datalab — 화면이 분류를 못 읽어 기본 분류로 잰 것(categoryDefaulted)이거나 아예 없으면,
+       상세페이지에서 읽은 분류로 쇼핑인사이트를 다시 받는다(성별·연령·분류 인기 키워드).
+    ``fetch`` = {"search_months": f(kw), "search_days": f(kw), "datalab": f(kw, c1, c2, c3, related)} — 없는 것은 건너뛴다.
+    """
+    if not isinstance(fetch, dict):
+        return
+    kw = str(out.get("keyword") or "").strip()
+    if not kw:
+        return
+    st = dict(out["searchTrend"]) if isinstance(out.get("searchTrend"), dict) else {}
+    for key, name in (("months", "search_months"), ("days", "search_days")):
+        fn = fetch.get(name)
+        if st.get(key) or not callable(fn):
+            continue
+        try:
+            got = fn(kw)
+            if isinstance(got, dict) and isinstance(got.get(key), list) and got[key]:
+                st[key] = got[key]
+        except Exception as e:
+            logger.warning(f"[제안서v3] 통합검색 추이({key}) 받기 실패 — 그 칸은 미확인으로: {type(e).__name__}")
+    if st:
+        out["searchTrend"] = st
+    dl = out.get("datalab")
+    fn = fetch.get("datalab")
+    if callable(fn) and (not isinstance(dl, dict) or not dl or dl.get("categoryDefaulted")):
+        try:
+            cats = proposal_facts.category_levels(out)
+            if cats:
+                c1, c2, c3 = (cats + ["", "", ""])[:3]
+                fresh = fn(kw, c1, c2, c3, _related_for_refill(out))
+                if isinstance(fresh, dict) and any(fresh.get(k) for k in ("trend", "weekday", "gender", "age", "categoryKeywords")):
+                    fresh = dict(fresh)
+                    fresh.pop("categoryDefaulted", None)
+                    fresh["categoryRefilled"] = c1   # 서버가 상세페이지 분류로 다시 받았다는 표시
+                    out["datalab"] = fresh
+        except Exception as e:
+            logger.warning(f"[제안서v3] 쇼핑인사이트 다시 받기 실패 — 그 칸은 미확인으로: {type(e).__name__}")
+
+
+def enrich(payload, api_key=None, client=None, now=None, fetch=None):
+    """payload 를 고치지 않고 facts·copy 를 붙인 **새 dict** 를 돌려준다. v3 가 아니면 그대로.
+
+    ``fetch`` 를 주면 통합검색 추이 · 올바른 분류의 쇼핑인사이트를 서버가 더 받아 붙인 뒤 재료를 만든다(add_fetched)."""
     if not isinstance(payload, dict) or not payload.get("v3"):
         return payload
     out = dict(payload)
@@ -45,7 +109,11 @@ def enrich(payload, api_key=None, client=None, now=None):
     if inputs:
         out["inputs"] = inputs  # 제안서 화면이 월 매출·월 광고비 칸을 미리 채운다(직원이 고칠 수 있음)
     try:
-        facts = proposal_facts.build(payload, now=now)
+        add_fetched(out, fetch)
+    except Exception as e:  # 더 받기가 통째로 실패해도 원래 자료로 만든다
+        logger.warning(f"[제안서v3] 추가 자료 받기 생략: {type(e).__name__}")
+    try:
+        facts = proposal_facts.build(out, now=now)
     except Exception as e:  # 재료를 못 만들면 문장도 못 만든다 — 원본만 보관
         logger.warning(f"[제안서v3] 재료 정리 실패: {e}")
         out["v3Error"] = "facts"

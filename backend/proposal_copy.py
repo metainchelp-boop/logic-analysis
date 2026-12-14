@@ -45,6 +45,11 @@ FIELDS = {
 }
 
 _BANNED = ("보장", "반드시", "확실히", "100%", "무조건", "1위 달성", "약속드")
+#: 순위를 못 쟀을 때(rank.status 미확인) 문장에 나오면 안 되는 단정 — 안 잰 것을 「없다」고 쓰지 않는다(2026-12-14).
+_RANK_CLAIMS = ("미노출", "노출결손", "노출되지않", "노출이안", "노출이없", "노출이확인되지않", "노출이부족", "노출부족",
+                "순위권밖", "순위밖", "검색에서보이지않", "검색에보이지않", "검색결과에없")
+#: 상품명을 모를 때 나오면 안 되는 단정 — 모르는 상품명에 「○○가 없다」고 쓰지 않는다.
+_NAME_CLAIM_RX = re.compile(r"상품명[^.。!?]{0,40}(없습니다|없어|없는|빠져|누락|포함되어있지|들어있지않)")
 
 
 # ───────────────────────── 조사 ─────────────────────────
@@ -122,12 +127,22 @@ def template(f):
     tnames = "·".join(_q(t["keyword"]) for t in targets[:2]) or "검색량이 큰 키워드"
     rank_txt = (f"{rank.get('rank')}위" if rank.get("status") == "노출"
                 else ("상위권 노출이 확인되지 않은" if rank.get("status") == "미노출" else "순위를 확인하지 못한"))
+    # 순위를 쟀는가 — 못 쟀으면(경쟁 상품 자료 없음 · 판본 3) 「노출이 안 된다」고 단정하지 않는다(2026-12-14).
+    # 옛 사실값(판본 1·2)은 exposureGap 이 늘 참·거짓이라 종전 문장 그대로다.
+    gap = fl.get("exposureGap")
+    rank_unknown = gap is None
     trust_txt = (f"리뷰 {n(rv.get('count'))}건·평점 {rv.get('rating')}점" if rv.get("count") else "리뷰 정보 미확인")
     detail_txt = (f"상세페이지 진단 {dt.get('score')}점({dt.get('grade')})" if dt.get("score") is not None else "")
     c = {}
 
     # 3줄 요약
-    if fl.get("exposureGap"):
+    if rank_unknown:
+        c["summary.conclusion"] = (f"{store}의 성장은 노출·전환·재구매를 함께 끌어올릴 때 가장 빠릅니다 — "
+                                   "쇼핑 검색 순위는 상담 때 함께 확인해 우선순위를 정합니다")
+        c["summary.now"] = (f"{trust_txt}의 신뢰를 갖췄습니다. {_q(kw)} 검색에서의 순위는 이번 분석에서 확인하지 못했습니다."
+                            if rv.get("count") else
+                            f"{_q(kw)} 검색에서의 순위와 리뷰 정보는 이번 분석에서 확인하지 못했습니다.")
+    elif gap:
         c["summary.conclusion"] = f"{store}의 성장 병목은 노출 결손입니다 — 상품명·상세페이지·광고를 함께 고치면 90일 안에 반등할 수 있습니다"
         c["summary.now"] = f"{trust_txt}의 신뢰를 갖췄지만, {_q(kw)} 검색에서 {rank_txt} 상태입니다."
     else:
@@ -152,9 +167,13 @@ def template(f):
         bt.append("그러나 상품명과 판매 키워드가 고객의 검색어와 어긋나 있습니다.")
     if main.get("total") is not None:
         bt.append(f"분석 키워드 {j(_q(kw), '는')} 월 {n(main.get('total'))}회 검색되고,")
-    bt.append(f"현재 이 키워드에서 {rank_txt} 상태입니다." if rank.get("status") != "노출" else f"현재 {rank_txt}에 노출되고 있습니다.")
+    if rank_unknown:
+        bt.append("이 키워드에서의 쇼핑 검색 순위는 이번 분석에서 확인하지 못했습니다.")
+    else:
+        bt.append(f"현재 이 키워드에서 {rank_txt} 상태입니다." if rank.get("status") != "노출" else f"현재 {rank_txt}에 노출되고 있습니다.")
     if seo.get("score") is not None:
-        bt.append(f"SEO 진단은 {seo['score']}점({seo['label']})입니다.")
+        # 상품명·순위를 못 받은 채 계산된 점수에는 등급(「개선 필요」)을 달지 않는다 — 못 받은 칸이 0점으로 들어가 낮게 나온다(2026-12-14).
+        bt.append(f"SEO 진단은 {seo['score']}점입니다." if seo.get("partial") else f"SEO 진단은 {seo['score']}점({seo['label']})입니다.")
     c["diag.bottleneck"] = " ".join(bt)
     if t1:
         op = f"같은 상품으로 {j(tpair, '를')} 공략할 수 있습니다."
@@ -169,7 +188,10 @@ def template(f):
     c["diag.opportunity"] = op
 
     pains = []
-    if fl.get("exposureGap"):
+    if rank_unknown:
+        pains.append(("신규 주문이 기대만큼 늘지 않는다고 느끼실 수 있습니다.",
+                      "고객이 검색하는 말과 상품명·광고 키워드가 어긋나면 처음 보는 고객이 상품을 만날 기회가 줄어듭니다."))
+    elif gap:
         pains.append(("리뷰와 평점은 좋은데 신규 주문이 기대만큼 늘지 않으실 것입니다." if fl.get("trustOk") else
                       "신규 주문이 기대만큼 늘지 않으실 것입니다.",
                       "고객이 검색하는 말로 상품이 보이지 않아 처음 보는 고객이 상품을 만날 기회 자체가 적기 때문입니다."))
@@ -213,7 +235,18 @@ def template(f):
     # 퍼널
     weakest = fl.get("weakest")
     fk = f"{store}의 퍼널에서 가장 큰 누수는 「{weakest}」 단계입니다. "
-    if weakest == "유입":
+    if not weakest:
+        # 순위를 못 쟀고 확인된 단계에는 약점이 없다 — 「어디가 가장 약하다」고 말하지 않는다.
+        known = " · ".join(x for x in (trust_txt if rv.get("count") else "", detail_txt) if x)
+        fk = ("이번 분석에서는 쇼핑 검색 순위를 확인하지 못해 유입 단계를 판단하지 않았습니다. "
+              + (f"확인된 것은 {known}입니다. " if known else "")
+              + "순위를 확인한 뒤 가장 약한 단계부터 열고, 쌓이는 데이터로 구간별 우선순위를 다시 정합니다.")
+    elif rank_unknown:
+        fk = (f"확인된 단계 가운데 가장 먼저 보완할 곳은 「{weakest}」 단계입니다. "
+              + ("후기·평점이 구매 결정을 받쳐 주도록 체험단과 리뷰 이벤트로 신뢰 자산을 먼저 쌓습니다. " if weakest == "신뢰" else
+                 "상세페이지 구성과 첫 화면 문구를 구매 결정 순서에 맞춰 다시 짭니다. ")
+              + "쇼핑 검색 순위는 이번 분석에서 확인하지 못해, 유입 단계는 순위를 확인한 뒤 판단합니다.")
+    elif weakest == "유입":
         fk += (f"{trust_txt}{(' · ' + detail_txt) if detail_txt else ''}은 들어온 고객을 구매로 바꿀 힘이 있다는 뜻이지만, "
                "고객이 검색하는 말로 상품이 보이지 않으면 그 힘을 쓸 기회가 없습니다. "
                "따라서 상품명 정비와 쇼핑검색광고로 유입을 먼저 열고, 그다음 상세페이지·포토리뷰로 전환을 한 단계 더 끌어올리는 순서가 맞습니다.")
@@ -242,7 +275,8 @@ def template(f):
         vk = f"구매자 리뷰에서 가장 많이 나온 말은 {', '.join(_q(s) for s in strengths[:4])}입니다. "
     vk += "위 문구는 모두 실제 리뷰 표현을 바탕으로 만들어 과장 없이 쓸 수 있습니다. "
     if rv.get("complaint"):
-        vk += f"반대로 반복된 보완 요청(「{rv['complaint'][:40]}」)은 상세페이지에 미리 안내해 두면 구매 망설임을 줄일 수 있습니다. "
+        # 「반복된 보완 요청」은 읽는 사람이 뜻을 몰랐다(2026-12-14 영업팀) — 장표 칸 이름(「아쉬운 점」)과 같은 말로 쓴다.
+        vk += f"반대로 후기에 적힌 아쉬운 점(「{rv['complaint'][:40]}」)은 상세페이지에 미리 안내해 두면 구매 망설임을 줄일 수 있습니다. "
     vk += "이 강점 키워드를 체험단 가이드에도 필수로 넣어, 새로 쌓이는 후기가 같은 메시지를 반복하도록 설계합니다."
     c["voc.killer"] = vk
 
@@ -286,8 +320,9 @@ def template(f):
     months = dl.get("months") or []
     if months:
         pk = dl.get("peakMonthNames") or []
-        c["timing.b"] = (f"{_q(kw)} 검색은 평소 평균 {dl.get('avgIndex')} 수준이다가 {', '.join(pk[:2])}에 가장 높았습니다(최고 100 기준)."
-                         if pk else f"{_q(kw)} 월별 검색 지수를 분석했습니다.")
+        what = "쇼핑 클릭" if dl.get("monthsSource") == "shopping" and "monthsSource" in dl else "검색"
+        c["timing.b"] = (f"{_q(kw)} {what}은 평소 평균 {dl.get('avgIndex')} 수준이다가 {', '.join(pk[:2])}에 가장 높았습니다(최고 100 기준)."
+                         if pk else f"{_q(kw)} 월별 {what} 지수를 분석했습니다.")
     else:
         c["timing.b"] = f"{_q(kw)} 월별 검색 추이가 이번 분석에서 수집되지 않았습니다."
     c["timing.killer"] = ("마케팅은 수요가 몰릴 때에만 하는 것이 아닙니다. 평소에는 리뷰·SEO·콘텐츠 자산을 쌓아 매출 하락을 방어하고, "
@@ -316,7 +351,7 @@ def template(f):
     c["expand.killer"] = (f"키워드는 한 번에 다 잡는 것이 아니라 순서가 핵심입니다. 공략 → 연관 → 대형의 단계적 확장이 같은 예산으로 가장 높은 전환과 노출을 만들어냅니다. "
                           f"분석 키워드 {j(_q(kw), '는')} 상품명에 유지하고, 연관 키워드는 2단계에서 공략합니다.")
     c["oppcost.lead"] = (f"{j(store, '은')} 리뷰와 상세페이지라는 '전환 자산'을 이미 갖추고 있어, 노출만 열리면 매출로 이어질 준비가 된 상태입니다."
-                         if fl.get("trustOk") and fl.get("exposureGap") else
+                         if fl.get("trustOk") and gap else
                          f"{store}의 성장 여지는 노출·전환·재구매 세 축을 함께 운영할 때 가장 크게 열립니다.")
     return c
 
@@ -419,6 +454,10 @@ def validate(ai, f):
     store = _get(f, "store.name", "") or ""
     banned_kw = _banned_keywords(f)
     today = _today(f)
+    # 판본 3 사실값에서만 본다 — 순위를 못 쟀는가 · 상품명을 모르는가(옛 사실값은 이 구분이 없어 종전대로).
+    v3 = (f.get("version") or 0) >= 3
+    rank_unknown = v3 and _get(f, "rank.status") == "미확인"
+    name_unknown = v3 and not _get(f, "product.name")
     for key, val in ai.items():
         if key not in FIELDS:
             bad.append((key, "모르는 칸"))
@@ -448,6 +487,12 @@ def validate(ai, f):
         if hit:
             bad.append((key, "탈락 키워드 " + hit))
             continue
+        if rank_unknown and any(w in vn for w in _RANK_CLAIMS):
+            bad.append((key, "순위 단정"))
+            continue
+        if name_unknown and _NAME_CLAIM_RX.search(vn):
+            bad.append((key, "상품명 단정"))
+            continue
         # 지난·너무 먼 시즌 — 리뷰 인용 칸(voc.*)은 구매자 원문이라 뺀다.
         if not key.startswith("voc."):
             sw = next((w for w, _ in keyword_fit.SEASON_WORDS if w in vn and not keyword_fit.season_ok(w, today)), None)
@@ -475,7 +520,14 @@ def prompt(f, base):
         "시즌을 말하려면 생성일 뒤로 가까운 것만 쓴다(예: 11월 중순이면 크리스마스·연말·설).\n"
         "8) 공략 키워드로 언급하는 말은 facts.keywords.targets 에 있는 것만 쓴다. 그 밖의 키워드를 상품명에 넣으라고 쓰지 마라. "
         "카테고리 인기어(datalab.categoryPopular)는 시장 지표일 뿐 상품명 처방이 아니다.\n"
-        "9) facts 에 없는 숫자는 쓰지 마라.\n\n"
+        "9) facts 에 없는 숫자는 쓰지 마라.\n"
+        "10) facts.rank.status 가 '미확인'이면 이번 분석에서 쇼핑 검색 순위를 **재지 못한** 것이다. '미노출'·'노출되지 않는다'·"
+        "'노출 결손'·'노출이 부족하다'처럼 노출이 없다고 단정하지 마라. 순위를 말해야 하면 '확인하지 못했다'고만 쓴다.\n"
+        "11) facts.product.name 이 없으면 상품명을 모르는 것이다. '상품명에 ○○가 없다'·'빠져 있다'고 쓰지 마라.\n"
+        "12) facts.datalab.monthsSource 가 'search'면 월별 지수는 네이버 통합검색 검색량 추이다('검색량'이라고 쓴다). "
+        "'shopping'이면 쇼핑 클릭 추이다('쇼핑 클릭'이라고 쓴다).\n"
+        "13) facts.seo.partial 이 있으면 SEO 점수는 거기 적힌 항목(상품명·순위)을 못 받은 채 계산된 값이다. "
+        "그 점수를 두고 '낮다'·'개선이 필요하다'·'부족하다'고 평가하지 마라. 점수를 쓰려면 숫자만 쓴다.\n\n"
         "[사실값]\n" + json.dumps(facts, ensure_ascii=False) + "\n\n"
         "[초안]\n" + json.dumps(base, ensure_ascii=False)
     )
