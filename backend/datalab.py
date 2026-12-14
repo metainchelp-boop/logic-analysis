@@ -1039,6 +1039,66 @@ def get_proposal_search_trend(keyword: str):
     return out
 
 
+def _month_shift(year: int, month: int, delta: int):
+    index = year * 12 + (month - 1) + delta
+    return index // 12, index % 12 + 1
+
+
+def get_proposal_search_months(keyword: str):
+    """통합검색 월간 상대지수 13개월(작년 같은 달 ~ 지난달). 한 달이라도 빠지면 None.
+
+    기준 달은 서울 기준 이번 달의 바로 전 달이다(전산 제안서의 지난달 실적과 같은 달).
+    지수는 이 13개월 요청 안에서 가장 많았던 달이 100인 상대값이라, 다른 기간과 이어 붙이지 않는다.
+    """
+    keyword = keyword.strip()
+    if not keyword or not DATALAB_SEARCH_CLIENT_ID or not DATALAB_SEARCH_CLIENT_SECRET:
+        return None
+    today = datetime.now(timezone(timedelta(hours=9))).date()
+    last_y, last_m = _month_shift(today.year, today.month, -1)
+    months = [_month_shift(last_y, last_m, offset) for offset in range(-12, 1)]
+    start = f"{months[0][0]:04d}-{months[0][1]:02d}-01"
+    next_y, next_m = _month_shift(last_y, last_m, 1)
+    end = (datetime(next_y, next_m, 1).date() - timedelta(days=1)).isoformat()
+    key = f"proposal-search-month-v1|{last_y:04d}-{last_m:02d}|{keyword}"
+    cached = _cache_get(key)
+    if cached is not None:
+        return cached
+
+    result = _datalab_search_post(_search_body(keyword, start, end, "month"))
+    if (not isinstance(result, dict) or result.get("startDate") != start
+            or result.get("endDate") != end or result.get("timeUnit") != "month"):
+        return None
+    groups = result.get("results")
+    if not isinstance(groups, list) or len(groups) != 1 or not isinstance(groups[0], dict):
+        return None
+    group = groups[0]
+    if group.get("title") != keyword or group.get("keywords") != [keyword]:
+        return None
+    points = group.get("data")
+    if not isinstance(points, list) or len(points) != len(months):
+        return None
+
+    by_month = {}
+    for point in points:
+        if not isinstance(point, dict) or not isinstance(point.get("period"), str):
+            return None
+        ratio = point.get("ratio")
+        if type(ratio) not in (int, float) or not 0 <= ratio <= 100:
+            return None
+        by_month[point["period"]] = ratio
+
+    periods = [f"{y:04d}-{m:02d}-01" for y, m in months]
+    # 검색이 없던 달을 0으로 채우지 않는다. 빠졌거나 다른 날짜가 섞이면 13개월 전체를 쓰지 않는다.
+    if set(by_month) != set(periods) or max(by_month.values()) <= 0:
+        return None
+
+    out = {"source": "NAVER_DATALAB_SEARCH", "timeUnit": "month", "keyword": keyword,
+           "startDate": start, "endDate": end,
+           "months": [{"month": period[:7], "ratio": round(by_month[period], 1)} for period in periods]}
+    _cache_set(key, out)
+    return out
+
+
 def get_search_trend(keyword: str) -> dict:
     """플레이스용 검색 수요 — 최근 12개월 추이 · 성수기/비수기 · 요일 패턴.
 
