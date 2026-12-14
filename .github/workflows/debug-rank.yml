@@ -1060,6 +1060,28 @@ jobs:
                         keys[k] += 1
                         keylen[k][len(m.group(2))] += 1
             print("  본 HTML " + str(n_html) + "건 · 그중 「관심고객」 글자가 있는 것 " + str(n_hit) + "건")
+            # 상품명을 읽을 자리(og:title · title · 상품 JSON name) — 모양만(글자 가림)
+            og = collections.Counter(); ti = collections.Counter(); has = collections.Counter()
+            for (v,) in rows:
+                html = unpack(v)
+                if len(html) < 500:
+                    continue
+                m = (re.search(r'<meta[^>]+property=["\']og:title["\'][^>]*content=["\']([^"\']*)["\']', html)
+                     or re.search(r'<meta[^>]+content=["\']([^"\']*)["\'][^>]*property=["\']og:title["\']', html))
+                has["og:title"] += 1 if m else 0
+                if m:
+                    og[re.sub(r"가( 가)+", "가…", mask_text(m.group(1)))[:60]] += 1
+                m2 = re.search(r"<title[^>]*>([^<]*)</title>", html)
+                has["title"] += 1 if m2 else 0
+                if m2:
+                    ti[re.sub(r"가( 가)+", "가…", mask_text(m2.group(1)))[:60]] += 1
+                has["head"] += 1 if "<head" in html[:3000] else 0
+                has["PRELOADED"] += 1 if "__PRELOADED_STATE__" in html else 0
+                has["ld+json Product"] += 1 if re.search(r'"@type"\s*:\s*"Product"', html) else 0
+                has["h3"] += 1 if re.search(r"<h3[^>]*>[^<]{4,120}</h3>", html) else 0
+            print("  [상품명 자리] " + str(dict(has)))
+            print("  [og:title 모양 상위 6] " + str(og.most_common(6)))
+            print("  [title 모양 상위 6] " + str(ti.most_common(6)))
             print("  [표기 모양 상위 14]")
             for s, c in shapes.most_common(14):
                 print("   " + str(c) + "회 | " + s)
