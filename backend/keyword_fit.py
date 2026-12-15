@@ -37,7 +37,10 @@
    · 메인 키워드 **안에 통째로** 든 정보 탐색어 표지('유모차이불' 의 '차이' · '다이어트도시락' 의 '다이어트')는 표지로 치지 않는다
      (2026-12-15 대표 「추천대로」 · _protected). 메인 키워드는 이 모듈이 확실히 아는 낱말이라 그 안의 글자는 메인 키워드의 것이다.
      「뜻(의미)」이 아닌 말 속의 '뜻'('따뜻한' · '뜨뜻한' · '뜻깊은' · '뜻밖') 도 표지로 치지 않는다(NOT_MEANING_WORDS).
-     표지를 **세는 곳**(has_marker)과 **떼는 곳**(_drop_info — 붙은 말 · 같은 종류의 다른 상품 검사)이 같은 자리를 본다.
+     표지를 **세는 곳**(has_marker)과 **떼는 곳**(_drop_words — 붙은 말 · 같은 종류의 다른 상품 검사)이 같은 규칙을 쓴다.
+     세는 곳은 **받은 열쇠** 그대로의 자리, 붙은 말 검사는 그 검사가 메인 키워드를 찾는 꼴(꾸밈말 · 규격을 뗀 꼴)의 자리를 본다 —
+     그 검사에서는 메인 키워드 안의 시즌어('성탄 다이어트도시락' 의 '성탄')도 떼지 않는다. 메인 키워드가 부서지면 붙은 말 검사를 건너뛰어
+     다른 형태 · 다른 대상 상품('…라면' · '유아 …' · '반려견 유모차 프리미엄 이불')이 공략 키워드로 들어온다.
      꾸밈말 떼기(strip_modifiers)는 바꾸지 않았다 — 메인 키워드도 같은 규칙으로 떼므로 서로 맞는다.
 
 ⚠️ 의존성 없음(표준 라이브러리만) — 배포 회귀 게이트가 fastapi 없이 import 한다.
@@ -344,15 +347,23 @@ def has_marker(candidate, markers, main=None) -> bool:
 
 
 def _drop_info(x: str, main=None) -> str:
-    """x(열쇠 꼴)에서 정보 탐색어를 뗀다 — 긴 것부터, 왼쪽부터 겹치지 않게(종전의 str.replace 차례 그대로).
-    보호 자리(_protected — 떼기 전 x 에서 정한다) 안에 통째로 든 것은 떼지 않는다. 보호 자리가 없으면 종전과 한 글자도 같다."""
+    """x(열쇠 꼴)에서 정보 탐색어를 뗀다 — 긴 것부터, 왼쪽부터 겹치지 않게(종전의 str.replace 차례 그대로). 보호 자리 안은 두고(_drop_words)."""
+    return _drop_words(x, sorted(INFO_INTENT_WORDS, key=len, reverse=True), main)
+
+
+def _drop_words(x: str, words, main=None) -> str:
+    """x 에서 words 를 주어진 차례로 하나씩, 왼쪽부터 겹치지 않게 뗀다(종전의 ``for w in words: x = x.replace(w, "")`` 그대로).
+    보호 자리(_protected — 떼기 전 x 에서 정한다) 안에 통째로 든 것은 떼지 않는다. 보호 자리가 없으면 종전과 한 글자도 같다.
+    ⚠️ 보호 자리는 **받은 x 에서** 찾는다 — 붙은 말 검사(_attached_sides)는 꾸밈말 · 규격을 뗀 꼴에서 메인 키워드를 찾으므로,
+       떼고 나서 붙어 생긴 메인 키워드 자리도 그 검사에서는 보호한다('반려견 유모차 프리미엄 이불' → '반려견유모차이불' 의 '유모차이불').
+       그 검사가 메인 키워드를 찾은 자리를 다른 사전 떼기가 부수지 않게 하는 것이다(독립 확인 1차(후속 2) A4 · 2026-12-15)."""
     keep = _protected(x, main)
     if not keep:
-        for w in sorted(INFO_INTENT_WORDS, key=len, reverse=True):
+        for w in words:
             x = x.replace(w, "")
         return x
     pos = list(range(len(x)))
-    for w in sorted(INFO_INTENT_WORDS, key=len, reverse=True):
+    for w in words:
         t = "".join(x[p] for p in pos)
         cut, k = set(), t.find(w)
         while k >= 0:
@@ -692,9 +703,10 @@ def _attached_sides(candidate, keyword: str):
         return None
 
     def _clean(x):
-        for w, _ in SEASON_WORDS:
-            x = x.replace(w, "")
-        return _drop_info(x, keyword)   # 메인 키워드 안에 통째로 든 정보 탐색어는 떼지 않는다('다이어트도시락' 의 '다이어트' — 떼면 메인 키워드가 부서져 붙은 말을 못 본다)
+        # 메인 키워드 안에 통째로 든 시즌어 · 정보 탐색어는 떼지 않는다 — 떼면 메인 키워드가 부서져 붙은 말을 못 본다
+        # ('다이어트도시락' 의 '다이어트' · '성탄 다이어트도시락' 의 '성탄' — 독립 확인 1차(후속 2) A3). 보호 자리는 이 꼴(꾸밈말 · 규격을 뗀 꼴)에서 정한다.
+        x = _drop_words(x, [w for w, _ in SEASON_WORDS], keyword)
+        return _drop_info(x, keyword)
 
     parts = [seg if kept else _clean(seg) for seg, kept in segs]
     c = "".join(parts)
