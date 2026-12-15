@@ -43,8 +43,8 @@ MIN_TREND_MONTHS = 6
 _WEEKDAYS = ("월", "화", "수", "목", "금", "토", "일")
 
 #: 정보성(알아보는) 검색어 표지 — 구매까지 거리가 먼 말. 광고보다 체험단·블로그로 간다.
-_INFO_MARKERS = ("추천", "후기", "비교", "순위", "종류", "효능", "효과", "방법", "차이", "만들기",
-                 "레시피", "뜻", "가격비교", "브랜드", "랭킹", "best", "BEST")
+#: 목록은 keyword_fit.INFO_MARKERS 하나만 둔다 — 판정기가 낱말 경계를 볼 때 같은 목록을 본다(두 곳이 메인 키워드 자리를 다르게 믿지 않게).
+_INFO_MARKERS = keyword_fit.INFO_MARKERS
 _INFO_MARKERS_KEY = tuple(dict.fromkeys(keyword_fit.kw_key(m) for m in _INFO_MARKERS))
 
 #: 상세페이지 필수 항목(analyze_detail_page metrics) — 화면 문구는 보고서와 같은 말로.
@@ -170,14 +170,15 @@ def _keyword_rows(related):
     return rows
 
 
-def is_info_keyword(kw):
+def is_info_keyword(kw, main=None):
     """정보를 알아보는 말인가 — 표지는 **키워드 열쇠**(폭 · 공백 · 대소문자를 맞춘 글)에서 글자 겹침으로 찾는다.
 
-    keyword_fit.is_info_intent 와 같은 꼴로 본다 — 한쪽은 공백을 두고 한쪽은 떼면 같은 키워드가 표기에 따라 갈린다(독립 확인 9차).
-    한계 — 낱말 경계를 모른다. 관련어는 공백 없이 들어오므로('발효능이버섯') 낱말 사이에 걸쳐 생긴 표지('효능')를 가릴 수 없고,
-    공백을 넣어 적은 것('발효 능이버섯')도 같은 말이라 같은 결과다. 공략에서 빠져 정보 갈래로 가는 쪽이다(시험에 적어 둠)."""
-    s = kwkey(kw)
-    return any(m in s for m in _INFO_MARKERS_KEY) or keyword_fit.is_info_intent(kw)
+    keyword_fit.is_info_intent 와 같은 꼴 · 같은 규칙으로 본다(keyword_fit.has_marker) — 한쪽은 공백을 두고 한쪽은 떼면 같은 키워드가 표기에 따라 갈린다(독립 확인 9차).
+    ``main``(메인 키워드)을 주면 「앞말 + 메인 키워드」 꼴 후보에서 메인 키워드 앞 가장자리에 걸친 표지는 세지 않는다 — 능이버섯 상품의 '발효능이버섯'('효능') ·
+    교구 상품의 '나비교구'('비교')는 낱말 사이에 걸쳐 생긴 글자라 정보 탐색어가 아니다. 공백은 근거가 아니다(띄어 적은 '발효 능이버섯' 도 같은 말 · 같은 결과).
+    한계 — 메인 키워드를 주지 않으면 글자 겹침 그대로다. 메인 키워드 뒤에 다른 말이 붙은 후보('기모원단 후기 모음' ← 기모) · 메인 키워드 아닌 낱말끼리 걸친 표지 ·
+    메인 키워드 뒤 가장자리에 걸친 표지 · 메인 키워드 안에 통째로 든 표지는 종전대로 정보 갈래로 간다(시험에 적어 둠)."""
+    return keyword_fit.has_marker(kw, _INFO_MARKERS_KEY, main) or keyword_fit.is_info_intent(kw, main)
 
 
 def pick_targets(rows, main_kw, n=6):
@@ -188,7 +189,7 @@ def pick_targets(rows, main_kw, n=6):
     ⚠️ 2026-11-13 초콜릿 판매자 제안서 사고: 종전엔 판정 없이 경쟁 「중간」이면 통과해 '빼빼로'(387,900)가 1순위가 됐다.
     """
     pool = [r for r in rows if r["total"] and r["comp"] != "높음"
-            and not is_info_keyword(r["keyword"]) and kwkey(r["keyword"]) != kwkey(main_kw)]
+            and not is_info_keyword(r["keyword"], main_kw) and kwkey(r["keyword"]) != kwkey(main_kw)]
     pool.sort(key=lambda r: -(r["total"] or 0))
     return pool[:n]
 
@@ -196,12 +197,12 @@ def pick_targets(rows, main_kw, n=6):
 def group_keywords(rows, targets, main_kw):
     """키워드 확장 세 갈래 — 바로 사는 말 · 방식을 정하고 찾는 말 · 알아보는 말. rows 는 판정 통과분."""
     buy = [r for r in targets][:5]
-    info = [r for r in rows if r["total"] and is_info_keyword(r["keyword"])]
+    info = [r for r in rows if r["total"] and is_info_keyword(r["keyword"], main_kw)]
     info.sort(key=lambda r: -(r["total"] or 0))
     # 이미 쓴 말 — 열쇠(kwkey)로 견준다. 표기만 다른 같은 말이 다른 갈래에 한 번 더 나가지 않게.
     used = {kwkey(r["keyword"]) for r in targets} | {kwkey(r["keyword"]) for r in info[:3]} | {kwkey(main_kw)}
     method = [r for r in rows if r["total"] and kwkey(r["keyword"]) not in used
-              and not is_info_keyword(r["keyword"])]
+              and not is_info_keyword(r["keyword"], main_kw)]
     method.sort(key=lambda r: -(r["total"] or 0))
     return {"buy": buy, "method": method[:4], "info": info[:3]}
 
@@ -769,7 +770,7 @@ def build(bundle, now=None):
     head = name_keyword_head(product["name"])
     # 상품명 처방 — 시즌어('수능초콜릿')는 며칠 뒤 지나가므로 상품명에 넣으라고 하지 않는다(공략·광고 키워드로는 남긴다).
     # ⚠️ 상품명을 모르면 처방하지 않는다 — 모르는 상품명에 「○○가 없다」고 쓰던 것을 막는다(2026-12-14).
-    targets_missing = ([r["keyword"] for r in targets[:2] if keyword_fit.name_worthy(r["keyword"])
+    targets_missing = ([r["keyword"] for r in targets[:2] if keyword_fit.name_worthy(r["keyword"], main["keyword"])
                         and kwkey(r["keyword"]) not in kwkey(head)] if product["name"] else [])
     market = market_available(adv, b.get("shopProducts"))
     rank_fact = _rank(adv, screen, market)

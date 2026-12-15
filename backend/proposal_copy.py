@@ -520,7 +520,7 @@ def _banned_keywords(f):
     ⚠️ 화면 표시용 excluded 는 검색량 상위 60개뿐이다 — 그것만 보면 61번째 이후 탈락어가 검사를 빠져나간다.
     단 허용 키워드(공략·확장·메인·맞는 인기어) 안에 글자로 들어 있는 것은 빼 둔다(오탐 방지).
 
-    돌려주는 말은 **키워드 열쇠**(keyword_fit.kw_key — 글자 폭 · 공백 · 대소문자를 맞춘 것)다. 문장도 같은 열쇠로 바꿔 찾는다(validate).
+    돌려주는 말은 **키워드 열쇠**(keyword_fit.kw_key — 글자 폭 · 공백 · 대소문자를 맞춘 것)다. 문장도 같은 열쇠로 바꿔 찾는다(validate · keyword_fit.key_in_text).
     탈락한 말은 어느 표기로 적어도 같은 말이다 — 관련어 '…패딩AB' 가 탈락했으면 문장의 '…패딩ＡＢ'(전각)도 걸린다.
     (독립 확인 9차: 관련어 줄을 열쇠로 합치면서 두 번째 표기가 이 목록에서 빠져, 그 표기로 쓴 문장이 지나갔다.)"""
     kws = f.get("keywords") or {}
@@ -620,8 +620,9 @@ def validate(ai, f, base=None):
             continue
         vn = keyword_fit.nospace(v)
         # 탈락 키워드는 키워드 열쇠로 찾는다(폭만 다르게 적은 것도 같은 말) — 그 밖의 문장 검사는 종전 꼴(vn)로 본다.
-        vk = keyword_fit.kw_key(v)
-        hit = next((b for b in banned_kw if b in vk), None)
+        # 영문 낱말은 통째로 견준다 — 탈락어 'ml' · 'ab' 가 'HTML' · 'TABLET' 안에서 걸리지 않는다(keyword_fit.key_in_text · 2026-12-15).
+        kt = keyword_fit.key_text(v)
+        hit = next((b for b in banned_kw if keyword_fit.key_in_text(b, kt)), None)
         if hit:
             bad.append((key, "탈락 키워드 " + hit))
             continue
