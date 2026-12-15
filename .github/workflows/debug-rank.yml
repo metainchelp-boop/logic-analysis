@@ -914,6 +914,33 @@ jobs:
                     a = len(U & full); b = len((U & part) - full); n = len(U)
                     out(f"[대상] {label} 1페이지 자료까지 쓰면 — 대상 {n}개 중 다 모음 {a}({round(a*100/max(n,1))}%) · 1페이지로 채움 {b} · 합계 {a+b}({round((a+b)*100/max(n,1))}%) · 빈 채로 {n-a-b}")
             PY
+      - name: 🚀 맞춤 제안서 배포 확인 (proposal_probe=release · 읽기 전용 · 코드 파일 지문과 판본 번호만)
+        if: ${{ github.event.inputs.proposal_probe == 'release' }}
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          port: ${{ secrets.VPS_PORT }}
+          command_timeout: 60s
+          script: |
+            # ⚠️ 읽기 전용. 실행 중인 앱의 코드 파일 지문(SHA-256)과 판본 번호만 찍는다.
+            #    자료(DB · 보관함 · 앱 기록)는 읽지 않는다. 키워드·업체명·숫자는 찍지 않는다. 코드를 불러 돌리지도 않는다.
+            echo "== 지금 시각 · 앱 시작 시각(UTC) =="
+            date -u +%Y-%m-%dT%H:%M:%SZ
+            docker inspect -f '{{.State.StartedAt}}' logic-analysis 2>/dev/null | cut -c1-19 || echo "  (못 읽음)"
+            echo "== 코드 파일 지문 =="
+            for f in datalab.py proposal_facts.py proposal_copy.py proposal_v3.py keyword_fit.py detail_extras.py naver_crawler.py main.py; do
+              docker exec -w /app logic-analysis sha256sum "$f" 2>/dev/null | cut -c1-90 || echo "  (없음) $f"
+            done
+            echo "== 판본 번호 · 함수 유무(파일 글자만 본다) =="
+            docker exec -w /app logic-analysis grep -m1 '^FACTS_VERSION' proposal_facts.py 2>/dev/null | cut -c1-40 || echo "  (판본 줄 없음)"
+            echo "  요일별 통합검색 조회: $(docker exec -w /app logic-analysis grep -c '^def get_proposal_search_days' datalab.py 2>/dev/null || echo 0)"
+            echo "  최근 4주 흐름 다시 묻기: $(docker exec -w /app logic-analysis grep -c '^def _proposal_search_window' datalab.py 2>/dev/null || echo 0)"
+            echo "  키워드 열쇠: $(docker exec -w /app logic-analysis grep -c '^def kw_key' keyword_fit.py 2>/dev/null || echo 0)"
+            echo "== 순위 미확인 제안서 문장 설정 =="
+            V="$(docker exec logic-analysis printenv PROPOSAL_RANK_UNKNOWN_COPY 2>/dev/null | tr -cd 'a-zA-Z' | cut -c1-10)"
+            [ -n "$V" ] && echo "  설정값: $V" || echo "  설정 없음(기본 — 기본 문장만)"
       - name: 📊 데이터랩 보관함 · 한도 기록 (proposal_probe=quota · 읽기 전용 · 수만)
         if: ${{ github.event.inputs.proposal_probe == 'quota' }}
         uses: appleboy/ssh-action@v1.0.3
@@ -1219,7 +1246,7 @@ jobs:
             PY
 
       - name: 📑 제안서 자료 확인 (proposal_probe=해시 · 읽기 전용)
-        if: ${{ github.event.inputs.proposal_probe != '' && github.event.inputs.proposal_probe != 'quota' && github.event.inputs.proposal_probe != 'fans' }}
+        if: ${{ github.event.inputs.proposal_probe != '' && github.event.inputs.proposal_probe != 'quota' && github.event.inputs.proposal_probe != 'fans' && github.event.inputs.proposal_probe != 'release' }}
         uses: appleboy/ssh-action@v1.0.3
         env:
           PP_HASH: ${{ github.event.inputs.proposal_probe }}
