@@ -34,7 +34,11 @@
      '기모원단후기모음' ← 기모 · '학습지비교재구매' ← 교재), 메인 키워드가 후보에 두 번 이상 나오거나, 사전 낱말이 메인 키워드의 뒤 끝을
      넘어가거나('냉장고추천' ← 고추), 걸친 사전 낱말이 메인 키워드보다 길거나('가격비교구매' ← 교구), 걸친 사전 낱말 바로 앞 글자가
      꾸밈말 · 규격과 함께 떨어져 나가면('효능이버섯' · '국산효능이버섯' · '모형산국산효능이버섯') **종전 그대로**다(모르면 종전대로 — 빠지는 쪽).
-   · 메인 키워드 **안에 통째로** 든 사전 낱말('유모차이불' 의 '차이')도 종전 그대로 낱말이다.
+   · 메인 키워드 **안에 통째로** 든 정보 탐색어 표지('유모차이불' 의 '차이' · '다이어트도시락' 의 '다이어트')는 표지로 치지 않는다
+     (2026-12-15 대표 「추천대로」 · _protected). 메인 키워드는 이 모듈이 확실히 아는 낱말이라 그 안의 글자는 메인 키워드의 것이다.
+     「뜻(의미)」이 아닌 말 속의 '뜻'('따뜻한' · '뜨뜻한' · '뜻깊은' · '뜻밖') 도 표지로 치지 않는다(NOT_MEANING_WORDS).
+     표지를 **세는 곳**(has_marker)과 **떼는 곳**(_drop_info — 붙은 말 · 같은 종류의 다른 상품 검사)이 같은 자리를 본다.
+     꾸밈말 떼기(strip_modifiers)는 바꾸지 않았다 — 메인 키워드도 같은 규칙으로 떼므로 서로 맞는다.
 
 ⚠️ 의존성 없음(표준 라이브러리만) — 배포 회귀 게이트가 fastapi 없이 import 한다.
 ⚠️ 참조 구현: 로컬 제안서 생성기 `proposal_local/facts.py`(덤프 107건 표본 검증). 규칙·사전은 그대로 옮겼고
@@ -47,10 +51,11 @@ import unicodedata
 from datetime import date, datetime
 
 #: 판정 규칙이 바뀌면 올린다(묶음에 함께 저장 — 어느 규칙으로 걸렀는지 나중에 안다).
-GATE_VERSION = 5   # 2: 같은 종류의 다른 상품(other_variety) · 시즌어는 상품명 처방에서 뺌(2026-11-16)
+GATE_VERSION = 6   # 2: 같은 종류의 다른 상품(other_variety) · 시즌어는 상품명 처방에서 뺌(2026-11-16)
                    # 3: 다른 형태 판정 — 같은 형태의 다른 표기(주스·쥬스) · 끝 분류가 그 종류일 때의 종류 이름 꼬리('베이글빵')(2026-11-22)
                    # 4: 메인 키워드를 품은 말이라도 주재료·먹는 대상·면 이름이 다르면 다른 상품('닭곰탕' ← 한우곰탕)(2026-12-14)
                    # 5: 「앞말 + 메인 키워드」 꼴 후보에서 메인 키워드 앞 가장자리에 걸친 꾸밈말 · 정보 탐색어 표지는 낱말로 치지 않는다('발효능이버섯' 의 '효능')(2026-12-15)
+                   # 6: 메인 키워드 안에 통째로 든 정보 탐색어 표지('유모차이불' 의 '차이') · 「뜻」이 아닌 말 속의 '뜻'('따뜻한') 은 표지로 치지 않는다(2026-12-15)
 
 REASONS = {
     "modifier_only": "수식어만 남음",
@@ -199,6 +204,25 @@ INFO_MARKERS = ("추천", "후기", "비교", "순위", "종류", "효능", "효
 _EDGE_WORDS = tuple(dict.fromkeys(w for w in (_kw(x) for x in (*GENERIC_MODIFIERS, *INFO_INTENT_WORDS, *INFO_MARKERS)) if w))
 
 
+#: 「뜻」을 품었지만 「뜻(의미)」을 묻는 말이 아닌 낱말 — 이 낱말 안의 '뜻' 은 정보 표지로 치지 않는다(2026-12-15 대표 「추천대로」 · '따뜻한 이불').
+#: 열쇠 꼴(공백 없음)로 적는다. 늘릴 때는 「뜻」 앞뒤에 붙어 다른 뜻이 되는 말만 넣는다('뜻풀이' 는 의미를 묻는 말이라 넣지 않는다).
+NOT_MEANING_WORDS = ("따뜻", "뜨뜻", "뜻깊", "뜻밖")
+
+
+def _protected(s: str, main=None) -> list:
+    """열쇠 꼴 글 s 에서 **표지로 치지 않는 자리** [(처음, 끝)] — 이 안에 통째로 든 표지는 표지가 아니다(2026-12-15).
+      · 메인 키워드가 놓인 자리 — 적은 그대로의 열쇠(_kw)와 다른 판정이 쓰는 꼴(main_forms) 둘 다, 두 글자 이상일 때만. 몇 번 나오든 모두.
+      · NOT_MEANING_WORDS 가 놓인 자리 — main 과 상관없이 늘.
+    걸쳐 놓인 표지(자리 밖으로 한 글자라도 나간 것)는 여기서 가리지 않는다 — 앞 가장자리에 걸친 것은 _guarded 의 몫이다."""
+    forms = [f for f in dict.fromkeys([_kw(main), *main_forms(main)]) if len(f) >= 2] if main else []
+    return [sp for f in (*forms, *NOT_MEANING_WORDS) for sp in _spans(s, f)]
+
+
+def _inside(i: int, j: int, spans) -> bool:
+    """[i, j) 가 spans 가운데 하나 안에 통째로 드는가."""
+    return any(a <= i and j <= b for a, b in spans)
+
+
 def main_forms(keyword) -> list:
     """메인 키워드가 후보 안 어디에 놓였는지 찾을 때 쓰는 꼴 — 이 모듈의 다른 판정과 같은 「메인 키워드」다(꾸밈말 · 규격을 뗀 것, 다 떨어지면 적은 그대로).
     두 글자 이상일 때만 돌려준다(한 글자는 어디에나 걸린다 — 그때는 종전 그대로 글자 겹침으로 본다).
@@ -304,11 +328,42 @@ def _segments(s: str, mains) -> list:
 
 def has_marker(candidate, markers, main=None) -> bool:
     """후보에 표지가 **낱말로** 들어 있는가 — 표지(열쇠 꼴)는 키워드 열쇠에서 글자 겹침으로 찾는다.
-    ``main``(메인 키워드)을 주면 믿는 메인 키워드 자리(_guarded)의 앞 가장자리에 걸친 것은 세지 않는다. 주지 않으면 글자 겹침 그대로다.
-    메인 키워드 안에 통째로 든 표지는 그대로 센다('유모차이불' 의 '차이')."""
+    ``main``(메인 키워드)을 주면 믿는 메인 키워드 자리(_guarded)의 앞 가장자리에 걸친 것은 세지 않는다.
+    보호 자리(_protected) 안에 통째로 든 표지도 세지 않는다 — 메인 키워드 안('유모차이불' 의 '차이' · main 을 줄 때만) ·
+    「뜻」이 아닌 말 속의 '뜻'('따뜻한' · main 과 상관없이). 그 밖에는 글자 겹침 그대로다."""
     s = _kw(candidate)
     segs = _segments(s, main_forms(main)) if main else [(s, False)]
-    return any(w in seg for seg, _ in segs for w in markers)
+    keep = _protected(s, main)
+    pos = 0
+    for seg, _ in segs:
+        for w in markers:
+            if any(not _inside(pos + i, pos + j, keep) for i, j in _spans(seg, w)):
+                return True
+        pos += len(seg)
+    return False
+
+
+def _drop_info(x: str, main=None) -> str:
+    """x(열쇠 꼴)에서 정보 탐색어를 뗀다 — 긴 것부터, 왼쪽부터 겹치지 않게(종전의 str.replace 차례 그대로).
+    보호 자리(_protected — 떼기 전 x 에서 정한다) 안에 통째로 든 것은 떼지 않는다. 보호 자리가 없으면 종전과 한 글자도 같다."""
+    keep = _protected(x, main)
+    if not keep:
+        for w in sorted(INFO_INTENT_WORDS, key=len, reverse=True):
+            x = x.replace(w, "")
+        return x
+    pos = list(range(len(x)))
+    for w in sorted(INFO_INTENT_WORDS, key=len, reverse=True):
+        t = "".join(x[p] for p in pos)
+        cut, k = set(), t.find(w)
+        while k >= 0:
+            if _inside(pos[k], pos[k + len(w) - 1] + 1, keep):
+                k = t.find(w, k + 1)                      # 보호 자리 안 — 두고 다음 자리를 본다
+                continue
+            cut.update(range(k, k + len(w)))
+            k = t.find(w, k + len(w))
+        if cut:
+            pos = [p for n, p in enumerate(pos) if n not in cut]
+    return "".join(x[p] for p in pos)
 
 
 # ── 문장에서 열쇠 찾기 (2026-12-15) — 영문 낱말은 통째로 견준다 ──
@@ -489,8 +544,10 @@ def is_info_intent(candidate, main=None) -> bool:
 
     ``main``(메인 키워드)을 주면 「앞말 + 메인 키워드」 꼴 후보에서 메인 키워드 앞 가장자리에 걸친 표지는 세지 않는다(_guarded) —
     능이버섯 상품의 '발효능이버섯'(= '발효 능이버섯')은 '효능' 이 '발효' 와 '능이버섯' 사이에 걸쳐 생긴 것이라 정보 탐색어가 아니다. '능이버섯효능' 은 그대로 정보 탐색어다.
-    한계 — 메인 키워드를 모르면(main 없음) 낱말 경계를 모른다(글자 겹침 그대로). 메인 키워드 뒤에 다른 말이 붙은 후보 · 메인 키워드 아닌 낱말끼리 걸친 것 ·
-    메인 키워드 뒤 가장자리에 걸친 것 · 메인 키워드 안에 통째로 든 표지('유모차이불' 의 '차이')는 종전대로 정보 탐색어로 본다(시험에 적어 둠)."""
+    메인 키워드 안에 통째로 든 표지('유모차이불 세트' 의 '차이')와 「뜻」이 아닌 말 속의 '뜻'('따뜻한 이불')은 세지 않는다(_protected).
+    한계 — 메인 키워드를 모르면(main 없음) 낱말 경계를 모른다(글자 겹침 그대로 · '뜻' 예외만 본다). 메인 키워드 뒤에 다른 말이 붙은 후보 · 메인 키워드 아닌 낱말끼리 걸친 것 ·
+    메인 키워드 뒤 가장자리에 걸친 것은 종전대로 정보 탐색어로 본다(시험에 적어 둠). 글자로만 찾으므로, 낱말 사이에 걸쳐 우연히 메인 키워드 글자가 생기면
+    그 안의 표지도 세지 않는다('…가격차이나…' ← 메인 '차이나' — 시험에 적어 둠)."""
     return has_marker(candidate, INFO_INTENT_WORDS, main)
 
 
@@ -613,8 +670,7 @@ def is_other_variety(candidate, product: dict, keyword: str, cores) -> bool:
         return False
     for w, _ in SEASON_WORDS:
         c = c.replace(w, "")
-    for w in sorted(INFO_INTENT_WORDS, key=len, reverse=True):
-        c = c.replace(w, "")
+    c = _drop_info(c)        # 「뜻」이 아닌 말 속의 '뜻' 은 두고 뗀다('따뜻한' 이 '따한' 이 되지 않게) — 메인 키워드는 위에서 이미 없는 것을 봤다
     hit = max((x for x in (cores or []) if x and x != main and x in c), key=len, default="")
     if not hit:
         return False
@@ -638,9 +694,7 @@ def _attached_sides(candidate, keyword: str):
     def _clean(x):
         for w, _ in SEASON_WORDS:
             x = x.replace(w, "")
-        for w in sorted(INFO_INTENT_WORDS, key=len, reverse=True):
-            x = x.replace(w, "")
-        return x
+        return _drop_info(x, keyword)   # 메인 키워드 안에 통째로 든 정보 탐색어는 떼지 않는다('다이어트도시락' 의 '다이어트' — 떼면 메인 키워드가 부서져 붙은 말을 못 본다)
 
     parts = [seg if kept else _clean(seg) for seg, kept in segs]
     c = "".join(parts)

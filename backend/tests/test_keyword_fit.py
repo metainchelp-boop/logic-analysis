@@ -847,6 +847,18 @@ def _legacy_marks11(k):
     return [w_ for w_ in kf._EDGE_WORDS if w_ in t_]
 
 
+_NOT_MEANING11 = ("따뜻", "뜨뜻", "뜻깊", "뜻밖")   # 명세(④) 그대로 따로 적는다
+
+
+def _all_inside11(k, w, main):
+    # 표지 w 가 받은 열쇠에 놓인 자리가 **모두** 보호 자리(메인 키워드 — 적은 그대로 · 뗀 꼴, 두 글자 이상 · 「뜻」이 아닌 말) 안에 통째로 드는가(③ ④ · 구현을 부르지 않고 따로 센다)
+    t_ = kf._kw(k)
+    forms_ = ([f_ for f_ in dict.fromkeys([kf._kw(main), _legacy_strip11(main) or kf._kw(main)]) if len(f_) >= 2] if main else []) + list(_NOT_MEANING11)
+    prot_ = [(a_, a_ + len(f_)) for f_ in forms_ for a_ in range(len(t_)) if t_.startswith(f_, a_)]
+    occ_ = [(i_, i_ + len(w)) for i_ in range(len(t_)) if t_.startswith(w, i_)]
+    return bool(occ_) and all(any(a_ <= i_ and j_ <= b_ for a_, b_ in prot_) for i_, j_ in occ_)
+
+
 _PARTS11 = ["발효", "나비", "생선", "신선", "고추", "냉장고", "최고", "선물", "세트", "추천", "효능", "효", "선", "국산", "수제", "1kg", "20cm", "라면", "후기", "비교",
             "가격", "구매", "배추", "천연", "손", "질", "만들", "기", "보관", "법", "맛", "집", "브랜", "드", "레시", "피", "인", "기름", "베스", "트",
             "풍선", "모음", "음", "장", "수", "제", "2개", "종류", "차"]
@@ -862,10 +874,16 @@ for _m11 in _MAINS11:
                     continue
                 _n11 += 1
                 _t11 = kf._kw(_c11)
-                _lm11 = _legacy_marks11(_c11)
+                _lm0 = _legacy_marks11(_c11)
                 _no11 = [w_ for w_ in kf._EDGE_WORDS if w_ not in _t11]
-                if kf.strip_modifiers(_c11) != _legacy_strip11(_c11) or [w_ for w_ in _lm11 if kf.has_marker(_c11, [w_])] != _lm11 or kf.has_marker(_c11, _no11):
+                _ln11 = [w_ for w_ in _lm0 if not _all_inside11(_c11, w_, None)]
+                if kf.strip_modifiers(_c11) != _legacy_strip11(_c11) or [w_ for w_ in _lm0 if kf.has_marker(_c11, [w_])] != _ln11 or kf.has_marker(_c11, _no11):
                     _bad11.append(("주지 않음", _m11, _c11))
+                # 보호 자리 안에만 놓인 표지는 세지 않는다(③ ④) — 그런 표지를 셌으면 잘못, 그 밖의 달라짐은 아래 「앞말 + 메인 키워드」 꼴 규칙의 몫이다.
+                _in11 = [w_ for w_ in _lm0 if _all_inside11(_c11, w_, _m11)]
+                if any(kf.has_marker(_c11, [w_], _m11) for w_ in _in11):
+                    _bad11.append(("보호 자리 안 표지를 셈", _m11, _c11))
+                _lm11 = [w_ for w_ in _lm0 if w_ not in _in11]
                 _s11 = kf.strip_modifiers(_c11, _m11)
                 _k11 = [w_ for w_ in _lm11 if kf.has_marker(_c11, [w_], _m11)]
                 if kf.has_marker(_c11, _no11, _m11):
@@ -878,7 +896,7 @@ for _m11 in _MAINS11:
                             _t11.startswith(_core11, a_) and not kf._UNIT_RX.sub("", _t11[a_ + len(_core11):]) and _s11 == _legacy_strip11(_t11[:a_]) + _core11
                             for a_ in range(1, len(_t11))):
                         _bad11.append(("앞말 + 메인 키워드 꼴이 아닌데 달라짐", _m11, _c11, _s11))
-ok(not _bad11 and _n11 > 25000 and 20 < _hit11 < _n11 // 20,
+ok(not _bad11 and _n11 > 25000 and 20 < _hit11 < _n11 // 20,  # (보호 자리 안 표지만 빠진 것은 _hit11 에 세지 않는다 — 위에서 따로 봤다)
    "K1-d: 메인 키워드를 주지 않으면 종전과 같고, 주더라도 받은 열쇠에 앞 가장자리에 걸친 사전 낱말이 없으면 같다 · 달라진 것은 모두 「앞말 + 메인 키워드」 꼴이다"
    "(%d 후보 가운데 %d 개만 달라짐): %s" % (_n11, _hit11, _bad11[:5]))
 # 선언한 한계(K1) — 아래는 종전 그대로 정보 탐색어 · 탈락이다. 이 줄이 깨지면 작업 문서의 「이번에 하지 않는 것」도 함께 고친다.
@@ -893,15 +911,58 @@ def _ii11(g_, k):
     return bool(p_[0].get("infoIntent")) if p_ else e_[0]["reason"]
 
 
-ok(_ii11(_gs11, "유모차이불 세트") is True and _ii11(_gw11, "따뜻한 극세사이불") is True and _ii11(_gb11, "차이불") is True and _ii11(_gk11, "발효능이버섯") is True
+ok(_ii11(_gb11, "차이불") is True and _ii11(_gk11, "발효능이버섯") is True
    and _ii11(_gb11, "유모차 이불") is False and _ii11(_gb11, "극세사 이불") is False,
-   "K1 · 선언한 한계: 메인 키워드 안에 통째로 든 표지('유모차이불' 의 '차이') · 다른 낱말 속 한 글자 표지('따뜻한' 의 '뜻') · 앞말 한 글자('차' + 이불) · "
-   "메인 키워드 아닌 낱말끼리 걸친 표지(메인 '건조능이버섯' 의 '발효능이버섯')는 종전 그대로 정보 탐색어다: %s"
-   % [_ii11(_gs11, "유모차이불 세트"), _ii11(_gw11, "따뜻한 극세사이불"), _ii11(_gb11, "차이불"), _ii11(_gk11, "발효능이버섯"), _ii11(_gb11, "유모차 이불")])
+   "K1 · 선언한 한계: 앞말 한 글자('차' + 이불) · 메인 키워드 아닌 낱말끼리 걸친 표지(메인 '건조능이버섯' 의 '발효능이버섯')는 종전 그대로 정보 탐색어다: %s"
+   % [_ii11(_gb11, "차이불"), _ii11(_gk11, "발효능이버섯"), _ii11(_gb11, "유모차 이불"), _ii11(_gb11, "극세사 이불")])
+# K3 · K4(2026-12-15 · 후속 2 · 대표 「추천대로」) — 위 한계였던 둘을 고쳤다.
+#   K3 메인 키워드 안에 통째로 든 정보 탐색어 표지('유모차이불' 의 '차이' · '다이어트도시락' 의 '다이어트')는 표지로 치지 않는다 — 메인 키워드는 이 모듈이 확실히 아는 낱말이다.
+#      메인 키워드는 적은 그대로의 열쇠와 꾸밈말을 뗀 꼴 둘 다 본다('만들기키트' 는 뗀 꼴이 '키트' 라 적은 그대로에서 '만들기' 를 가린다). 몇 번 나오든 모두 · 메인 키워드 밖에 다시 나온 표지는 센다.
+#   K4 「뜻(의미)」이 아닌 말 속의 '뜻'('따뜻한' · '뜨뜻한' · '뜻깊은' · '뜻밖') 은 표지로 치지 않는다 — 메인 키워드를 주지 않아도.
+#   세는 곳(has_marker)과 떼는 곳(붙은 말 · 같은 종류의 다른 상품 검사)이 같은 자리를 본다 — 떼는 곳이 메인 키워드 안의 표지를 떼면 메인 키워드가 부서져 붙은 말 검사를 건너뛴다.
+_gd12 = kf.Gate({"name": "닭가슴살 다이어트 도시락 7팩"}, "다이어트도시락", TODAY)
+_gm12 = kf.Gate({"name": "비누 만들기 키트"}, "만들기키트", TODAY)
+ok([_ii11(_gs11, k) for k in ("유모차이불 세트", "유모차이불세트", "방한 유모차이불", "유모차이불 차이", "유모차 이불 차이점")] == [False, False, False, True, True]
+   and [_ii11(_gd12, k) for k in ("저염 다이어트도시락", "다이어트도시락 세트", "다이어트도시락 만들기", "다이어트도시락 다이어트")] == [False, False, True, True]
+   and [_ii11(_gm12, k) for k in ("비누 만들기키트", "만들기키트 세트", "비누 만들기 키트 레시피")] == [False, False, True],
+   "K3: 메인 키워드 안에 통째로 든 표지는 세지 않는다 · 메인 키워드 밖에 다시 나온 표지는 센다: %s"
+   % [[_ii11(_gs11, k) for k in ("유모차이불 세트", "유모차이불세트", "방한 유모차이불", "유모차이불 차이", "유모차 이불 차이점")],
+      [_ii11(_gd12, k) for k in ("저염 다이어트도시락", "다이어트도시락 세트", "다이어트도시락 만들기", "다이어트도시락 다이어트")],
+      [_ii11(_gm12, k) for k in ("비누 만들기키트", "만들기키트 세트", "비누 만들기 키트 레시피")]])
+ok(kf.is_info_intent("유모차이불 세트") and kf.is_info_intent("다이어트도시락") and not kf.is_info_intent("다이어트도시락", "다이어트도시락")
+   and kf.is_info_intent("유모차 이불 세트", "유모차이불") is False and kf.is_info_intent("유모차이 불", "유모차이불") is False,
+   "K3: 메인 키워드를 주지 않으면 종전 그대로(글자 겹침) · 공백은 근거로 쓰지 않는다(띄어 적든 붙여 적든 같은 결과)")
+ok([_gd12.reason(k) for k in ("다이어트도시락 라면", "다이어트도시락우동", "저염 다이어트도시락")] == ["other_form", "other_form", None]
+   and kf._attached_sides("저염 다이어트도시락", "다이어트도시락") == [("저염", False)]
+   and kf._attached_sides("다이어트도시락 다이어트 라면", "다이어트도시락") == [("라면", True)],
+   "K3: 떼는 곳도 같은 자리를 본다 — 메인 키워드 안의 '다이어트' 는 떼지 않아 붙은 말 검사를 받는다(면 이름이 붙으면 다른 형태) · 밖의 '다이어트' 는 종전대로 뗀다: %s"
+   % [[_gd12.reason(k) for k in ("다이어트도시락 라면", "다이어트도시락우동", "저염 다이어트도시락")],
+      kf._attached_sides("저염 다이어트도시락", "다이어트도시락"), kf._attached_sides("다이어트도시락 다이어트 라면", "다이어트도시락")])
+ok([kf.is_info_intent(k) for k in ("따뜻한 이불", "따뜻한이불", "뜨뜻한 방석", "뜻깊은 선물", "뜻밖의 선물", "사자성어 뜻", "이름 뜻풀이", "따뜻한 이불 뜻", "뜻 따뜻한")]
+   == [False, False, False, False, False, True, True, True, True]
+   and [_ii11(_gw11, k) for k in ("따뜻한 극세사이불", "따뜻한 이불", "극세사이불 뜻")] == [False, False, True]
+   and _gw11.reason("따뜻한 이불") is None and _gw11.reason("따뜻한 차렵이불") == "other_variety",
+   "K4: 「뜻」이 아닌 말 속의 '뜻' 은 세지 않는다(메인 키워드와 상관없이) · 같은 종류의 다른 상품 검사도 '따뜻한' 을 '따한' 으로 부수지 않는다(붙은 말이 상품명에 있으면 통과): %s"
+   % [[kf.is_info_intent(k) for k in ("따뜻한 이불", "따뜻한이불", "뜨뜻한 방석", "뜻깊은 선물", "뜻밖의 선물", "사자성어 뜻", "이름 뜻풀이", "따뜻한 이불 뜻", "뜻 따뜻한")],
+      [_ii11(_gw11, k) for k in ("따뜻한 극세사이불", "따뜻한 이불", "극세사이불 뜻")], _gw11.reason("따뜻한 이불"), _gw11.reason("따뜻한 차렵이불")])
+ok(kf._drop_info("저염다이어트도시락만들기", "다이어트도시락") == "저염다이어트도시락" and kf._drop_info("따뜻한뜻레시피") == "따뜻한"
+   and all(kf._drop_info(x) == x.replace("만드는법", "").replace("레시피", "").replace("만들기", "").replace("뜻", "")
+           for x in ("만드는법레시피", "뜻뜻", "레시피뜻만들기", "만들기만드는법")),
+   "K3 · K4: 떼기 — 보호 자리 안은 두고 나머지는 종전 차례(긴 것부터 · 왼쪽부터)대로 뗀다 · 보호 자리가 없으면 종전과 같다")
+ok(not kf.has_marker("발효능이버섯", ["이버"], "능이버섯") and kf.has_marker("발효능이버섯", ["이버"]) and kf.has_marker("발효능이버섯", ["발효"], "능이버섯")
+   and not kf.has_marker("능이버섯 1kg", ["이버", "버섯"], "능이버섯") and kf.has_marker("능이버섯 1kg", ["kg"], "능이버섯"),
+   "K3: 보호 자리는 받은 열쇠 전체의 자리로 본다 — 믿는 메인 키워드 토막 안의 표지도 그 토막의 원래 자리로 견준다")
+ok(not kf.is_info_intent("저염 다이어트도시락", "국산 다이어트도시락") and kf.is_info_intent("저염 다이어트도시락")
+   and kf._drop_info("유모차이불", "유모차") == "유모불" and kf._drop_info("유모차이불", "유모차이불") == "유모차이불"
+   and kf.is_info_intent("이름 뜻", "뜻") is True and kf.is_info_intent("유모차이불", "차") is True,
+   "K3: 보호 자리 — 꾸밈말을 뗀 메인 키워드 꼴도 본다 · 메인 키워드 끝을 한 글자라도 넘는 표지는 보호하지 않는다 · 한 글자 메인 키워드는 보호하지 않는다")
+# 선언한 한계(K3) — 글자로만 찾으므로 낱말 사이에 걸쳐 우연히 메인 키워드 글자가 생기면 그 안의 표지도 세지 않는다('가격 차이 나는' ← 메인 '차이나').
+ok(kf.is_info_intent("가격 차이 나는", "차이나") is False and kf.is_info_intent("가격 차이 나는") is True,
+   "K3 · 선언한 한계: 낱말 사이에 걸쳐 우연히 생긴 메인 키워드 글자 안의 표지는 세지 않는다")
 # 선언한 한계(거울) — 진짜 표지 + 「메인 키워드에서 첫 글자를 뗀 나머지」가 그 자체로 낱말이고 뒤에 다른 말이 없으면('차 종류 마티스' ← 류마티스) 글자만으로는 가를 수 없다.
 ok(not kf.has_marker("차 종류 마티스", ["종류"], "류마티스") and kf.has_marker("차 종류 마티스", ["종류"]) and kf.has_marker("차 종류 마티스 가방", ["종류"], "류마티스"),
    "K1 · 선언한 한계(거울): 표지의 끝 글자 + 뒷말이 통째로 메인 키워드를 이루고 뒤에 다른 말이 없으면 표지를 세지 않는다")
-ok(kf.GATE_VERSION >= 5, "K1: 판정 판본 5")
+ok(kf.GATE_VERSION >= 6, "K3 · K4: 판정 판본 6")
 
 # ── K2(2026-12-15 · 후속) — 문장에서 열쇠 찾기. 영문 낱말은 통째로 견준다(10차 결과 ③ — 탈락어 'ml' · 'ab' 가 'HTML' · 'TABLET' 안에서 걸렸다) ──
 _TEXTS11 = ["HTML 강의", "합성 냄비 패딩 ＡＢ를 권합니다", "500㎖ 용량", "가" + chr(0x3000) + "나\t다\n라", "ＡＢ형  ab", "İstanbul ΑΣ Β", "", "  ", "ﬁne ａｂ"]
