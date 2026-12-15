@@ -3798,7 +3798,7 @@ def keywords_fit(req: KeywordFitRequest, current_user: dict = Depends(get_curren
             "targets": [{"keyword": r["keyword"], "total": r["total"], "comp": r["comp"]} for r in targets],
             # 「상품명에 넣을 후보」 — 공략 키워드 중 시즌어·정보 탐색어를 뺀 것(시즌어는 며칠 뒤 지나간다)
             "nameCandidates": [{"keyword": r["keyword"], "total": r["total"]} for r in targets
-                               if _kf.name_worthy(r["keyword"])],
+                               if _kf.name_worthy(r["keyword"], b.get("keyword") or "")],
             "golden": [r["keyword"] for r in rows if r.get("golden")],
             # 화면 표시는 검색량 상위 80개까지 — 전체 개수는 excludedTotal(화면이 「N개 중 80개」로 적는다)
             "excluded": excluded[:80],

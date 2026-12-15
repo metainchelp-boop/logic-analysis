@@ -25,6 +25,14 @@
    (_kw · _pf · _leaf). 키워드끼리 같은 말인지는 kw_key 로 본다 — 판정 결과를 고르는 쪽(proposal_facts · /api/keywords/fit)도 같은 열쇠를 쓴다.
    한계 — 맞추는 것은 글자 폭 · 호환 글자('㎝') · 공백 · 대소문자까지다. 목록 밖 단위('28센티')와 목록 밖 구분 기호('사각-냄비')는 맞추지 않는다(시험에 적어 둠).
 
+⚠️ **낱말 사이에 걸쳐 생긴 글자** (2026-12-15) — 관련어는 붙여 적혀 들어온다. '발효능이버섯' 에는 사전 낱말 '효능' 이 보이지만
+   그 글자는 '발효' 의 끝과 '능이버섯' 의 처음이다. 글자만으로는 낱말 경계를 알 수 없고, 이 모듈이 **확실히 아는 낱말은 메인 키워드 하나**다.
+   후보 안에서 사전 낱말(꾸밈말 · 정보 탐색어 표지)이 **메인 키워드의 앞 가장자리에 걸쳐** 놓이면(앞말의 끝 글자 + 메인 키워드의 첫 글자)
+   그 글자는 앞말과 메인 키워드의 것이다 — 사전 낱말로 치지 않는다(_on_main_start). 공백은 근거로 쓰지 않는다(띄어 적든 붙여 적든 같은 결과).
+   · 우리말은 꾸미는 말이 앞에 온다 — 「앞말 + 메인 키워드」만 본다. 메인 키워드 **뒤** 가장자리에 걸친 것('냉장고추천' ← 고추)은 종전 그대로 사전 낱말이다.
+   · 메인 키워드가 사전 낱말보다 짧으면 긴 쪽을 낱말로 본다('가격비교구매' ← 교구). 앞말이 한 글자뿐이면(꾸밈말을 뗀 뒤) 종전 그대로다('효능이버섯').
+   · 메인 키워드 **안에 통째로** 든 사전 낱말('유모차이불' 의 '차이')도 종전 그대로 낱말이다.
+
 ⚠️ 의존성 없음(표준 라이브러리만) — 배포 회귀 게이트가 fastapi 없이 import 한다.
 ⚠️ 참조 구현: 로컬 제안서 생성기 `proposal_local/facts.py`(덤프 107건 표본 검증). 규칙·사전은 그대로 옮겼고
    달라진 것은 ① 사유 코드를 돌려준다 ② 설·추석·수능은 연도별 실제 날짜표를 쓴다 둘뿐이다.
@@ -35,9 +43,10 @@ import unicodedata
 from datetime import date, datetime
 
 #: 판정 규칙이 바뀌면 올린다(묶음에 함께 저장 — 어느 규칙으로 걸렀는지 나중에 안다).
-GATE_VERSION = 4   # 2: 같은 종류의 다른 상품(other_variety) · 시즌어는 상품명 처방에서 뺌(2026-11-16)
+GATE_VERSION = 5   # 2: 같은 종류의 다른 상품(other_variety) · 시즌어는 상품명 처방에서 뺌(2026-11-16)
                    # 3: 다른 형태 판정 — 같은 형태의 다른 표기(주스·쥬스) · 끝 분류가 그 종류일 때의 종류 이름 꼬리('베이글빵')(2026-11-22)
                    # 4: 메인 키워드를 품은 말이라도 주재료·먹는 대상·면 이름이 다르면 다른 상품('닭곰탕' ← 한우곰탕)(2026-12-14)
+                   # 5: 메인 키워드의 앞 가장자리에 걸친 꾸밈말 · 정보 탐색어 표지는 낱말로 치지 않는다('발효능이버섯' 의 '효능')(2026-12-15)
 
 REASONS = {
     "modifier_only": "수식어만 남음",
@@ -175,6 +184,118 @@ def text_key(s) -> str:
     return _nfkc(str(s or "")).lower()
 
 
+# ── 낱말 사이에 걸쳐 생긴 글자 가리기 (2026-12-15 · 모듈 머리말 참고) ──
+
+def main_forms(keyword) -> list:
+    """메인 키워드가 후보 안 어디에 놓였는지 찾을 때 쓰는 꼴 — 이 모듈의 다른 판정과 같은 「메인 키워드」다(꾸밈말 · 규격을 뗀 것, 다 떨어지면 적은 그대로).
+    두 글자 이상일 때만 돌려준다(한 글자는 어디에나 걸린다 — 그때는 종전 그대로 글자 겹침으로 본다).
+    꾸밈말을 떼지 않은 꼴은 쓰지 않는다 — 메인 키워드를 '배송 버섯' 처럼 꾸밈말로 시작해 적으면 진짜 꾸밈말('무료배송' + 버섯)이 걸친 글자로 보인다."""
+    if not keyword:
+        return []
+    m = strip_modifiers(keyword) or _kw(keyword)
+    return [m] if len(m) >= 2 else []
+
+
+def _spans(s: str, w: str) -> list:
+    """s 안에서 w 가 놓인 자리 [(처음, 끝)] — 서로 겹치는 자리도 모두."""
+    out, i = [], (s.find(w) if w else -1)
+    while i >= 0:
+        out.append((i, i + len(w)))
+        i = s.find(w, i + 1)
+    return out
+
+
+def _main_spans(s: str, mains) -> list:
+    return [sp for m in mains for sp in _spans(s, m)]
+
+
+def _on_main_start(s: str, i: int, j: int, spans) -> bool:
+    """사전 낱말 자리 [i, j) 가 **메인 키워드의 앞 가장자리에 걸쳤는가** — 낱말 사이에 걸쳐 생긴 글자인가.
+
+    셋을 모두 채워야 한다(하나라도 아니면 종전처럼 사전 낱말로 본다 — 모르면 빼는 쪽).
+      ① 사전 낱말이 메인 키워드보다 앞에서 시작해 메인 키워드 안에서 끝난다(i < a < j)   — '발[효|능]이버섯' · '나[비|교]구'
+         메인 키워드 뒤 가장자리에 걸친 것('냉장[고|추]천' 의 '추천' ← 고추)은 보지 않는다 — 끝에 붙은 '추천' · '후기' 는 진짜 정보어가 대부분이다.
+      ② 메인 키워드가 사전 낱말보다 짧지 않다                                         — '가격비교구매' 의 '가격비교'(← 교구)는 사전 낱말이다
+      ③ 메인 키워드 앞에 붙은 말이 두 글자 이상이다 — 사전 낱말이 걸친 글자(s[i:a])와 그 앞의 글자를 더해서 센다.
+         그 앞의 글자는 꾸밈말 · 숫자를 떼고 센다(후보에 꾸밈말을 덧붙여도 결과가 같다).
+         '발[효|능]이버섯' · '신[선|물]회' 는 두 글자('발효' · '신선'), '[효|능]이버섯' · '국산[효|능]이버섯' 은 한 글자('효')라 종전 그대로다."""
+    return any(i < a < j and b - a >= j - i and len(strip_modifiers(s[:i])) + (a - i) >= 2 for a, b in spans)
+
+
+def _drop_words(s: str, words, mains=()) -> str:
+    """s 에서 사전 낱말을 뗀다(긴 것부터) — 메인 키워드의 앞 가장자리에 걸친 자리(_on_main_start)는 그대로 둔다. mains 가 없으면 종전의 replace 와 같다."""
+    for w in sorted(words, key=len, reverse=True):
+        if w not in s:
+            continue
+        if not mains:
+            s = s.replace(w, "")
+            continue
+        spans = _main_spans(s, mains)
+        out, pos, i = [], 0, s.find(w)
+        while i >= 0:
+            j = i + len(w)
+            if _on_main_start(s, i, j, spans):
+                i = s.find(w, i + 1)
+                continue
+            out.append(s[pos:i])
+            pos = j
+            i = s.find(w, j)
+        s = "".join(out) + s[pos:]
+    return s
+
+
+def has_marker(candidate, markers, main=None) -> bool:
+    """후보에 표지가 **낱말로** 들어 있는가 — 표지(열쇠 꼴)는 키워드 열쇠에서 글자 겹침으로 찾는다.
+    ``main``(메인 키워드)을 주면 메인 키워드의 앞 가장자리에 걸친 자리(_on_main_start)는 세지 않는다. 주지 않으면 글자 겹침 그대로다."""
+    s = _kw(candidate)
+    spans = _main_spans(s, main_forms(main)) if main else []
+    return any(not _on_main_start(s, i, j, spans) for w in markers for i, j in _spans(s, w))
+
+
+# ── 문장에서 열쇠 찾기 (2026-12-15) — 영문 낱말은 통째로 견준다 ──
+
+def _is_az(ch) -> bool:
+    return "a" <= ch <= "z"
+
+
+def key_text(text):
+    """문장 → (열쇠 글자열, 글자마다 「바로 앞에 공백이 있었는가」). 글자열은 kw_key(text) 와 같다.
+    표시는 영문 낱말의 경계를 볼 때만 쓴다(key_in_text)."""
+    nf = _nfkc(str(text or ""))
+    gaps, gap = [], True
+    for ch in nf:
+        if ch.isspace():
+            gap = True
+            continue
+        gaps.extend([gap] + [False] * (len(ch.lower()) - 1))
+        gap = False
+    return _kw(nf), gaps
+
+
+def key_in_text(key, kt) -> bool:
+    """열쇠(kw_key 꼴)가 문장(key_text 의 결과)에 **낱말로** 들어 있는가.
+
+    글자 겹침으로 찾되, 열쇠의 가장자리가 영문자면 문장에서 그 바로 옆 글자가 **공백 없이 붙은 영문자**일 때는 다른 낱말로 본다
+    ('ml' 은 'html' 안에서 · 'ab' 는 'tablet' 안에서 걸리지 않는다). 한글 · 숫자 · 기호 옆과 공백을 사이에 둔 영문자 옆은 종전대로 걸린다
+    ('500ml' · 'ab형' · 'ai ml'). 열쇠 **안쪽**의 띄어쓰기는 보지 않는다(종전 그대로 — 탈락어를 띄어 적어도 걸린다).
+    한글 열쇠의 글자 겹침('패딩' ← '패딩턴')은 그대로다 — 우리말은 글자만으로 낱말 경계를 알 수 없다."""
+    s, gaps = kt
+    if not key:
+        return False
+    if len(gaps) != len(s):
+        gaps = [True] * len(s)   # 표시가 글자열과 어긋나면 경계를 모르는 것이다 — 모든 자리를 경계로 둔다(종전처럼 글자 겹침으로 걸린다)
+    head, tail = _is_az(key[0]), _is_az(key[-1])
+    i = s.find(key)
+    while i >= 0:
+        j = i + len(key)
+        glued_before = head and i > 0 and not gaps[i] and _is_az(s[i - 1])
+        glued_after = tail and j < len(s) and not gaps[j] and _is_az(s[j])
+        if not glued_before and not glued_after:
+            return True
+        i = s.find(key, i + 1)
+    return False
+
+
 def _pf(product, key) -> str:
     """상품 정보 한 칸을 **글자 폭을 맞춘 글**로 읽는다 — 상품명 · 스토어 · 분류는 이 함수로만 읽는다(태그는 _tags).
 
@@ -191,13 +312,14 @@ def _leaf(product, fallback=False) -> str:
     return re.split(r"\s*>\s*", path)[-1].strip() if path else ""
 
 
-def strip_modifiers(k) -> str:
-    """공백·범용 수식어·숫자+단위('20kg', '10개입')를 떼어 핵심 글자만 남긴다."""
+def strip_modifiers(k, main=None) -> str:
+    """공백·범용 수식어·숫자+단위('20kg', '10개입')를 떼어 핵심 글자만 남긴다.
+
+    ``main``(메인 키워드)은 **후보**를 뗄 때만 준다 — 메인 키워드의 앞 가장자리에 걸친 꾸밈말 글자는 떼지 않는다
+    ('발효능이버섯' 의 '효능' · '생선물회' 의 '선물' — 그 글자는 앞말과 메인 키워드의 것이다). 주지 않으면 종전 그대로다(상품 쪽 · 메인 키워드 자신)."""
     s = _kw(k)
     s = _UNIT_RX.sub("", s)
-    for m in sorted(GENERIC_MODIFIERS, key=len, reverse=True):
-        s = s.replace(m, "")
-    return s
+    return _drop_words(s, GENERIC_MODIFIERS, main_forms(main) if main else ())
 
 
 def _lcs_len(a: str, b: str) -> int:
@@ -302,16 +424,19 @@ def is_noise(candidate) -> bool:
     return any(w in c for w in NOISE_WORDS)
 
 
-def is_info_intent(candidate) -> bool:
+def is_info_intent(candidate, main=None) -> bool:
     """정보를 알아보는 말인가 — 표지는 키워드 열쇠(_kw · 폭 · 공백 · 대소문자를 맞춘 글)에서 글자 겹침으로 찾는다.
-    한계 — 낱말 경계를 모른다. '발효능이버섯' · '발효 능이버섯' 은 같은 말이고 둘 다 '효능' 이 걸린다(시험에 적어 둠 · LIMIT10)."""
-    s = _kw(candidate)
-    return any(w in s for w in INFO_INTENT_WORDS)
+
+    ``main``(메인 키워드)을 주면 메인 키워드의 앞 가장자리에 걸친 표지는 세지 않는다 — 능이버섯 상품의 '발효능이버섯'(= '발효 능이버섯')은
+    '효능' 이 '발효' 와 '능이버섯' 사이에 걸쳐 생긴 것이라 정보 탐색어가 아니다. '능이버섯효능' 은 그대로 정보 탐색어다.
+    한계 — 메인 키워드를 모르면(main 없음) 낱말 경계를 모른다(글자 겹침 그대로). 메인 키워드 아닌 낱말끼리 걸친 것 ·
+    메인 키워드 뒤 가장자리에 걸친 것 · 메인 키워드 안에 통째로 든 표지('유모차이불' 의 '차이')는 종전대로 정보 탐색어로 본다(시험에 적어 둠)."""
+    return has_marker(candidate, INFO_INTENT_WORDS, main)
 
 
-def relevance_reason(candidate, anc, cores=None):
-    """관련도 사유 — None 이면 관련 있음."""
-    core = strip_modifiers(candidate)
+def relevance_reason(candidate, anc, cores=None, main=None):
+    """관련도 사유 — None 이면 관련 있음. ``main`` 을 주면 메인 키워드의 앞 가장자리에 걸친 꾸밈말은 떼지 않고 본다."""
+    core = strip_modifiers(candidate, main)
     if len(core) < 2:
         return "modifier_only"
     if is_noise(candidate):
@@ -326,10 +451,10 @@ def relevance_reason(candidate, anc, cores=None):
     return "low_overlap"
 
 
-def is_relevant(candidate, anc, cores=None) -> bool:
+def is_relevant(candidate, anc, cores=None, main=None) -> bool:
     """후보에서 범용 수식어를 떼고 남은 글자가 상품명 토큰·태그·카테고리·메인 키워드와 2자 이상 겹쳐야 한다
     (겹침이 3자 이상이거나 남은 글자의 절반 이상). cores 를 주면 후보가 핵심 명사 중 하나를 포함해야 한다."""
-    return relevance_reason(candidate, anc, cores) is None
+    return relevance_reason(candidate, anc, cores, main) is None
 
 
 def _event_date(rule, year):
@@ -420,9 +545,10 @@ def is_other_variety(candidate, product: dict, keyword: str, cores) -> bool:
     무뼈닭발 상품에 '국물닭발'·'튤립닭발'.
     ⛔ 블랙리스트가 아니다 — 붙은 말이 상품 쪽에 있으면 통과한다('생초콜릿'의 '생', 판매자 태그 '다크초콜릿'의 '다크').
        범용 수식어('수제')·시즌어('수능')·정보 탐색어('만들기')는 떼고 본다.
-       메인 키워드를 통째로 품은 말('플레인베이글'·'파베초콜릿선물')은 이 판정을 받지 않는다(부록 B 그대로)."""
+       메인 키워드를 통째로 품은 말('플레인베이글'·'파베초콜릿선물')은 이 판정을 받지 않는다(부록 B 그대로).
+       메인 키워드의 앞 가장자리에 걸친 꾸밈말 글자는 떼지 않고 본다 — '발효능이버섯' 은 '능이버섯' 을 품은 말이다(붙은 말 검사로 간다)."""
     main = strip_modifiers(keyword) or _kw(keyword)
-    c = strip_modifiers(candidate)
+    c = strip_modifiers(candidate, keyword)
     if not main or not c or main in c:
         return False
     for w, _ in SEASON_WORDS:
@@ -440,15 +566,16 @@ def is_other_variety(candidate, product: dict, keyword: str, cores) -> bool:
 
 def _attached_sides(candidate, keyword: str):
     """후보가 메인 키워드를 통째로 품었을 때 그 앞뒤에 붙은 말(수식어·시즌어·정보 탐색어는 뗀 뒤)을
-    자리와 함께 돌려준다 — [(붙은 말, 뒤에 붙었는가)]. 품지 않았으면 None."""
+    자리와 함께 돌려준다 — [(붙은 말, 뒤에 붙었는가)]. 품지 않았으면 None.
+    메인 키워드의 앞 가장자리에 걸친 꾸밈말 · 정보 탐색어 글자는 떼지 않는다 — 떼면 메인 키워드가 부서져 붙은 말을 볼 수 없다
+    ('발효능이버섯라면' 에서 '효능' 을 떼면 '발이버섯라면' — 붙은 '라면' 을 놓친다)."""
     main = strip_modifiers(keyword) or _kw(keyword)
-    c = strip_modifiers(candidate)
+    c = strip_modifiers(candidate, keyword)
     if not main or not c or main not in c or c == main:
         return None
     for w, _ in SEASON_WORDS:
         c = c.replace(w, "")
-    for w in sorted(INFO_INTENT_WORDS, key=len, reverse=True):
-        c = c.replace(w, "")
+    c = _drop_words(c, INFO_INTENT_WORDS, main_forms(keyword))
     i = c.find(main)
     if i < 0:
         return None
@@ -634,9 +761,10 @@ def other_item_with_main(candidate, product: dict, keyword: str):
     return None
 
 
-def name_worthy(candidate) -> bool:
-    """「상품명에 넣을 말」로 처방해도 되는가 — 시즌어는 며칠 뒤 지나가므로 상품명에는 넣지 않는다(광고·공략 키워드로는 쓴다)."""
-    return season_word(candidate) is None and not is_info_intent(candidate)
+def name_worthy(candidate, main=None) -> bool:
+    """「상품명에 넣을 말」로 처방해도 되는가 — 시즌어는 며칠 뒤 지나가므로 상품명에는 넣지 않는다(광고·공략 키워드로는 쓴다).
+    ``main``(메인 키워드)은 공략 키워드를 고른 쪽과 같은 것을 준다 — 정보 탐색어를 같은 눈으로 본다(is_info_intent)."""
+    return season_word(candidate) is None and not is_info_intent(candidate, main)
 
 
 # ───────────────────────── 한 상품의 판정기 ─────────────────────────
@@ -663,7 +791,7 @@ class Gate:
         self.brands = competitor_brand_tokens(competitor_names, self.product, self.keyword)
 
     def reason(self, kw):
-        r = relevance_reason(kw, self.anchors, self.cores)
+        r = relevance_reason(kw, self.anchors, self.cores, self.keyword)
         if r:
             return r
         if not season_ok(kw, self.today):
@@ -697,7 +825,7 @@ class Gate:
                 row["reason"] = why
                 excluded.append(row)
             else:
-                if is_info_intent(kw):
+                if is_info_intent(kw, self.keyword):
                     row["infoIntent"] = True
                 passed.append(row)
         return passed, excluded

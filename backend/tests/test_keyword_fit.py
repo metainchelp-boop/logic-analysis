@@ -695,12 +695,168 @@ def _ii10(k):
 
 ok(all(kf.is_info_intent(x) is w and _ii10(x) is w for k, w in _SP10 for x in _v10(k)),
    "L3(10차): 정보 탐색어는 공백 · 폭을 어떻게 적어도 같은 결과다: %s" % [(x, kf.is_info_intent(x), _ii10(x)) for k, w in _SP10 for x in _v10(k) if _ii10(x) is not w][:4])
-# 한계(10차 · 선언) — 낱말 경계를 모른다. 낱말 사이에 걸쳐 생긴 표지('발효' + '능이버섯' → '효능')도 정보 탐색어로 본다.
-#   관련어는 붙여 적혀 들어온다('발효능이버섯'). 띄어 적은 쪽만 살리면 같은 키워드가 표기와 받은 순서에 따라 갈린다 — 공략에서 빠지는 쪽(보수적)으로 둔다.
-LIMIT10 = ["발효 능이버섯", "발효능이버섯", "발효" + chr(0x3000) + "능이버섯", "발 효 능 이 버 섯"]
-ok(all(kf.is_info_intent(k) and _ii10(k) is True and not kf.name_worthy(k) for k in LIMIT10),
-   "L3(10차 · 선언한 한계): 낱말 사이에 걸쳐 생긴 '효능' 도 정보 탐색어로 본다(띄어 적든 붙여 적든 같다) — 이 줄이 깨지면 조건 글의 한계 문장도 함께 고친다: %s"
-   % [(k, _ii10(k)) for k in LIMIT10])
+# ── K1(2026-12-15 · 후속) — 낱말 사이에 걸쳐 생긴 글자. 10차에 「선언한 한계」로 두었던 것을 고쳤다 ──
+#   능이버섯 상품의 '발효능이버섯'(= '발효 능이버섯')은 '효능' 이 '발효' 의 끝 글자와 '능이버섯' 의 첫 글자에 걸쳐 생긴 것이다 — 정보 탐색어가 아니다.
+#   근거는 공백이 아니라 **메인 키워드가 놓인 자리**다(관련어는 붙여 적혀 들어온다) — 띄어 적든 붙여 적든 · 폭을 어떻게 적든 같은 결과다.
+MAIN11 = "능이버섯"
+EDGE11 = ["발효 능이버섯", "발효능이버섯", "발효" + chr(0x3000) + "능이버섯", "발 효 능 이 버 섯", "국산 발효 능이버섯", "발효능이버섯 1kg", "발효 능이버섯 선물세트"]
+ok(all(_ii10(x) is False and _g10.reason(x) is None and not kf.is_info_intent(x, MAIN11) and kf.name_worthy(x, MAIN11) for k in EDGE11 for x in _v10(k)),
+   "K1: 메인 키워드 앞 가장자리에 걸쳐 생긴 '효능' 은 정보 탐색어가 아니다(띄어 적든 붙여 적든 · 폭 · 꾸밈말을 덧붙여도 같다): %s"
+   % [(x, _ii10(x), _g10.reason(x)) for k in EDGE11 for x in _v10(k) if _ii10(x) is not False][:4])
+ok(all(kf.is_info_intent(k) and not kf.name_worthy(k) for k in EDGE11),
+   "K1: 메인 키워드를 주지 않으면 종전 그대로다(글자 겹침) — 낱말 자리를 아는 것은 메인 키워드뿐이다")
+# 메인 키워드에 꾸밈말 · 규격을 함께 적어도 같다 — 후보 안에서는 꾸밈말을 뗀 꼴('능이버섯')로 찾는다(main_forms · 이 모듈의 다른 판정과 같은 「메인 키워드」).
+_gl11 = kf.Gate({"name": "능이버섯 1kg"}, "국산 능이버섯 1kg", TODAY)
+ok(kf.main_forms("국산 능이버섯 1kg") == ["능이버섯"] and kf.main_forms("선물세트") == ["선물세트"] and kf.main_forms("수제 차") == [] and kf.main_forms("") == [] and kf.main_forms(None) == []
+   and all(not kf.is_info_intent(x, "국산 능이버섯 1kg") and _gl11.reason(x) is None and not _gl11.split([{"keyword": x}])[0][0].get("infoIntent") for k in EDGE11 for x in _v10(k))
+   and _gl11.split([{"keyword": "능이버섯 효능"}])[0][0].get("infoIntent") is True,
+   "K1: 메인 키워드를 '국산 능이버섯 1kg' 처럼 적어도 같다 — 꾸밈말 · 규격을 뗀 꼴로 자리를 찾는다: %s" % kf.main_forms("국산 능이버섯 1kg"))
+# 메인 키워드가 꾸밈말로 시작하면('배송 버섯') 그 앞의 진짜 꾸밈말('무료배송' + 버섯)을 걸친 글자로 보지 않는다 — 꾸밈말을 뗀 꼴('버섯')로만 자리를 찾기 때문이다.
+_gd11 = kf.Gate({"name": "배송 버섯 500g"}, "배송 버섯", TODAY)
+ok(kf.main_forms("배송 버섯") == ["버섯"] and kf.strip_modifiers("산지무료배송버섯", "배송 버섯") == kf.strip_modifiers("산지무료배송버섯") == "산지버섯"
+   and _gd11.reason("산지 무료배송 버섯") is None and kf.strip_modifiers("고급선물세트메뉴", "세트 메뉴") == "메뉴",
+   "K1: 메인 키워드가 꾸밈말로 시작해도 그 앞의 진짜 꾸밈말을 그대로 뗀다: %s" % kf.strip_modifiers("산지무료배송버섯", "배송 버섯"))
+ok([_ii10(a_) for a_ in ("발효능이버섯", "발효 능이버섯")] == [False, False]
+   and [bool(r_.get("infoIntent")) for r_ in _g10.split([{"keyword": "능이버섯 효능"}, {"keyword": "발효능이버섯"}, {"keyword": "발효 능이버섯 효능"}])[0]] == [True, False, True]
+   and [bool(r_.get("infoIntent")) for r_ in _g10.split([{"keyword": "발효 능이버섯 효능"}, {"keyword": "발효능이버섯"}, {"keyword": "능이버섯 효능"}])[0]] == [True, False, True],
+   "K1: 받은 순서와 무관하다 · 걸쳐 생긴 것만 살린다(같은 후보에 진짜 '효능' 이 따로 있으면 정보 탐색어다)")
+# K1-a — 걸치지 않은 표지는 종전 그대로 정보 탐색어다. 표지가 어디에 놓였는지만 본다(사전은 그대로).
+KEEP11 = ["능이버섯 효능", "효능 능이버섯", "능이버섯 만드는 법", "발효 능이버섯 보관법", "능이버섯 효능 발효", "능이버섯 부작용"]
+ok(all(_ii10(x) is True and kf.is_info_intent(x, MAIN11) and not kf.name_worthy(x, MAIN11) for k in KEEP11 for x in _v10(k)),
+   "K1-a: 메인 키워드에 걸치지 않은 표지는 그대로 정보 탐색어다: %s" % [(k, _ii10(k)) for k in KEEP11 if _ii10(k) is not True])
+# 「앞 가장자리에 걸쳤다」의 세 조건(_on_main_start) — 하나라도 아니면 종전처럼 사전 낱말이다(모르면 빼는 쪽).
+#   ① 메인 키워드 **뒤** 가장자리에 걸친 것은 보지 않는다 — 끝에 붙은 '추천' · '후기' 는 진짜가 대부분이다('냉장고 추천' ← 고추).
+_gc11 = kf.Gate({"name": "청양 고추 1kg"}, "고추", TODAY)
+ok(_gc11.reason("냉장고 추천") == "modifier_only" and _gc11.reason("중고추천") == "low_overlap" and _gc11.reason("고추 천연") == "low_overlap"
+   and kf.strip_modifiers("냉장고추천", "고추") == kf.strip_modifiers("냉장고추천") == "고" and kf.strip_modifiers("중고추천", "고추") == "중고"
+   and not _gc11.split([{"keyword": "냉장고 추천"}, {"keyword": "중고추천"}])[0],
+   "K1 ①: 메인 키워드 뒤 가장자리에 걸친 꾸밈말은 종전 그대로 뗀다('냉장고추천' 이 고추 상품의 공략 키워드가 되지 않는다 · '고추 천연' 을 놓치는 것은 선언한 한계): %s"
+   % [_gc11.reason(k) for k in ("냉장고 추천", "중고추천", "고추 천연")])
+#   거울(선언) — 진짜 표지 뒤에 온 말의 첫 글자가 표지의 끝 글자와 우연히 메인 키워드를 이루면('고추 맛집 게장' ← 집게) 표지를 세지 않는다.
+#     낱말 자리를 아는 근거가 메인 키워드뿐이라 가릴 수 없다. 그런 후보는 메인 키워드와 겹치는 글자가 적어 판정기의 겹침 검사에서 빠진다.
+_gt11 = kf.Gate({"name": "스텐 집게"}, "집게", TODAY)
+ok(not kf.is_info_intent("고추 맛집게장", "집게") and _gt11.reason("고추 맛집게장") == "low_overlap" and kf.is_info_intent("맛집게장", "집게") and kf.is_info_intent("집게 맛집", "집게"),
+   "K1 · 선언한 한계(거울): 표지 + 뒷말의 첫 글자가 우연히 메인 키워드가 되는 후보는 표지를 세지 않는다 — 겹침 검사에서 빠진다: %s" % _gt11.reason("고추 맛집게장"))
+#   ② 메인 키워드가 사전 낱말보다 짧으면 사전 낱말이 낱말이다 · 사전 낱말이 메인 키워드보다 뒤에서 시작해도 그렇다('호두 부작용' ← 두부).
+ok(kf.is_info_intent("호두 부작용", "두부") and kf.is_info_intent("참깨 만들기름", "기름") and not kf.is_info_intent("참깨 만들기름", "들기름"),
+   "K1 ②: 길이 — 메인 키워드가 표지보다 짧으면 표지를 낱말로 본다(같으면 메인 키워드)")
+#   ③ 메인 키워드 앞에 붙은 말이 한 글자뿐이면 종전 그대로다 — 꾸밈말 · 숫자를 덧붙여도 같다.
+ONE11 = ["효능이버섯", "국산 효능이버섯", "효능이버섯 1kg", "수제 냉동 효능이버섯", "2 효능이버섯"]
+ok(all(kf.is_info_intent(k, MAIN11) and _ii10(k) is True for k in ONE11)
+   and kf.strip_modifiers("국산효능이버섯", MAIN11) == kf.strip_modifiers("효능이버섯", MAIN11) == "이버섯",
+   "K1 ③: 앞말이 한 글자면('효' + 능이버섯) 종전 그대로 — 꾸밈말을 덧붙여도 결과가 같다: %s" % [(k, _ii10(k)) for k in ONE11])
+# 꾸밈말 떼기 — 메인 키워드를 주면(후보를 뗄 때) 앞 가장자리에 걸친 꾸밈말 글자는 떼지 않는다. 주지 않으면 종전 그대로.
+_gm11 = kf.Gate({"name": "포항 물회 밀키트"}, "물회", TODAY)
+ok(kf.strip_modifiers("발효능이버섯") == "발이버섯" and kf.strip_modifiers("발효능이버섯", MAIN11) == "발효능이버섯"
+   and kf.strip_modifiers("국산 발효 능이버섯 1kg 선물세트", MAIN11) == "발효능이버섯"
+   and kf.strip_modifiers("신선물회", "물회") == "물회" and kf.strip_modifiers("생선 물회", "물회") == "생선물회" and kf.strip_modifiers("생선물회") == "생회"
+   and _gm11.reason("생선 물회") is None and _gm11.reason("신선 물회") is None and _gm11.reason("생선물회 추천") is None,
+   "K1: 후보를 뗄 때 메인 키워드 앞 가장자리에 걸친 꾸밈말('발[효|능]이버섯' · '생[선|물]회' · '신[선|물]회')은 떼지 않는다 — 걸치지 않은 꾸밈말은 그대로 뗀다")
+# K1-c — 걸친 글자를 살린 후보도 나머지 검사를 그대로 받는다(걸친 글자 덕에 검사를 건너뛰지 않는다).
+ok([_g10.reason(k) for k in ("능이버섯 라면", "발효 능이버섯 라면", "능이버섯 사리", "발효능이버섯사리", "발효능이버섯즙")] == ["other_form"] * 5
+   and kf._attached_sides("발효능이버섯라면", MAIN11) == [("발효", False), ("라면", True)]
+   and kf._attached_sides("발효능이버섯 효능", MAIN11) == [("발효", False)],
+   "K1-c: '발효능이버섯라면' 은 '능이버섯라면' 과 같은 사유로 빠진다 — 붙은 말을 그대로 본다: %s"
+   % [_g10.reason(k) for k in ("능이버섯 라면", "발효 능이버섯 라면", "능이버섯 사리", "발효능이버섯사리", "발효능이버섯즙")])
+_gv11 = kf.Gate({"name": "자연산 능이 버섯 건조", "tags": ["능이", "건버섯"]}, MAIN11, TODAY)
+ok(_gv11.reason("발효능이버섯") is None and _gv11.reason("건조 능이버섯") is None and _gv11.reason("송이버섯") == "other_variety",
+   "K1-c: 메인 키워드를 품은 말은 「같은 종류의 다른 상품」 판정을 받지 않는다 — 걸친 꾸밈말을 떼어 메인 키워드가 부서지던 것을 막았다: %s"
+   % [_gv11.reason(k) for k in ("발효능이버섯", "건조 능이버섯", "송이버섯")])
+# K1-d — 꾸밈말 떼기는 메인 키워드를 주지 않으면 종전과 한 글자도 다르지 않고, 주더라도 앞 가장자리에 걸친 사전 낱말이 없으면 같다.
+
+
+def _legacy_strip11(k):
+    s_ = kf._UNIT_RX.sub("", kf._kw(k))
+    for m_ in sorted(kf.GENERIC_MODIFIERS, key=len, reverse=True):
+        s_ = s_.replace(m_, "")
+    return s_
+
+
+def _edge_possible11(k, main):
+    """후보에서 사전 낱말을 어떤 순서로 떼어 가든 그 길의 어느 글에서 사전 낱말이 메인 키워드 앞 가장자리에 걸칠 수 있는가(집합으로 따로 센다)."""
+    mains = [m_ for m_ in (_legacy_strip11(main) or kf._kw(main),) if len(m_) >= 2]
+    start = kf._kw(k)
+    seen, todo = set(), [start, kf._UNIT_RX.sub("", start)]
+    while todo:
+        t_ = todo.pop()
+        if t_ in seen:
+            continue
+        seen.add(t_)
+        for m_ in mains:
+            for a_ in range(len(t_)):
+                if t_.startswith(m_, a_) and any(t_.startswith(w_, i_) and i_ < a_ < i_ + len(w_) for w_ in kf.GENERIC_MODIFIERS for i_ in range(a_)):
+                    return True
+        for w_ in kf.GENERIC_MODIFIERS:
+            i_ = t_.find(w_)
+            while i_ >= 0:
+                todo.append(t_[:i_] + t_[i_ + len(w_):])
+                i_ = t_.find(w_, i_ + 1)
+    return False
+
+
+_PARTS11 = ["발효", "나비", "생선", "신선", "고추", "냉장고", "최고", "선물", "세트", "추천", "효능", "효", "선", "국산", "수제", "1kg", "20cm", "라면", "후기", "비교",
+            "가격", "구매", "배추", "천연", "손", "질", "만들", "기", "보관", "법", "맛", "집", "브랜", "드", "레시", "피", "인", "기름", "베스", "트"]
+_MAINS11 = ["능이버섯", "물회", "고추", "교구", "천일염", "기저귀", "들기름", "국산 능이버섯 1kg", "선물세트", "집게", "트레이"]
+_n11, _bad11, _hit11 = 0, [], 0
+for _m11 in _MAINS11:
+    _mk11 = kf._kw(_m11)
+    _core11 = _legacy_strip11(_m11) or _mk11
+    for _a11 in [""] + _PARTS11:
+        for _b11 in [""] + _PARTS11:
+            for _c11 in (_a11 + _b11 + _core11, _a11 + _core11 + _b11, _core11 + _a11 + _b11, _a11 + _b11):
+                if not _c11:
+                    continue
+                _n11 += 1
+                if kf.strip_modifiers(_c11) != _legacy_strip11(_c11):
+                    _bad11.append(("주지 않음", _m11, _c11))
+                if kf.strip_modifiers(_c11, _m11) != _legacy_strip11(_c11):
+                    _hit11 += 1
+                    if not _edge_possible11(_c11, _m11):
+                        _bad11.append(("걸친 것 없이 달라짐", _m11, _c11))
+ok(not _bad11 and _n11 > 15000 and 20 < _hit11 < _n11 // 20,
+   "K1-d: 꾸밈말 떼기 — 메인 키워드를 주지 않으면 종전과 같고, 주더라도 앞 가장자리에 걸친 꾸밈말이 없으면 같다(%d 후보 가운데 %d 개만 달라짐): %s" % (_n11, _hit11, _bad11[:5]))
+# 선언한 한계(K1) — 아래는 종전 그대로 정보 탐색어 · 탈락이다. 이 줄이 깨지면 작업 문서의 「이번에 하지 않는 것」도 함께 고친다.
+_gs11 = kf.Gate({"name": "아기 유모차 이불"}, "유모차이불", TODAY)
+_gb11 = kf.Gate({"name": "유모차 이불 극세사"}, "이불", TODAY)
+_gw11 = kf.Gate({"name": "따뜻한 극세사 이불"}, "극세사이불", TODAY)
+_gk11 = kf.Gate({"name": "능이버섯 500g"}, "건조능이버섯", TODAY)
+
+
+def _ii11(g_, k):
+    p_, e_ = g_.split([{"keyword": k}])
+    return bool(p_[0].get("infoIntent")) if p_ else e_[0]["reason"]
+
+
+ok(_ii11(_gs11, "유모차이불 세트") is True and _ii11(_gw11, "따뜻한 극세사이불") is True and _ii11(_gb11, "차이불") is True and _ii11(_gk11, "발효능이버섯") is True
+   and _ii11(_gb11, "유모차 이불") is False and _ii11(_gb11, "극세사 이불") is False,
+   "K1 · 선언한 한계: 메인 키워드 안에 통째로 든 표지('유모차이불' 의 '차이') · 다른 낱말 속 한 글자 표지('따뜻한' 의 '뜻') · 앞말 한 글자('차' + 이불) · "
+   "메인 키워드 아닌 낱말끼리 걸친 표지(메인 '건조능이버섯' 의 '발효능이버섯')는 종전 그대로 정보 탐색어다: %s"
+   % [_ii11(_gs11, "유모차이불 세트"), _ii11(_gw11, "따뜻한 극세사이불"), _ii11(_gb11, "차이불"), _ii11(_gk11, "발효능이버섯"), _ii11(_gb11, "유모차 이불")])
+ok(kf.GATE_VERSION >= 5, "K1: 판정 판본 5")
+
+# ── K2(2026-12-15 · 후속) — 문장에서 열쇠 찾기. 영문 낱말은 통째로 견준다(10차 결과 ③ — 탈락어 'ml' · 'ab' 가 'HTML' · 'TABLET' 안에서 걸렸다) ──
+_TEXTS11 = ["HTML 강의", "합성 냄비 패딩 ＡＢ를 권합니다", "500㎖ 용량", "가" + chr(0x3000) + "나\t다\n라", "ＡＢ형  ab", "İstanbul ΑΣ Β", "", "  ", "ﬁne ａｂ"]
+ok(all(kf.key_text(t)[0] == kf.kw_key(t) and len(kf.key_text(t)[1]) == len(kf.kw_key(t)) for t in _TEXTS11),
+   "K2: 문장의 열쇠 글자열(key_text)은 kw_key 와 같다 — 글자마다 「앞에 공백이 있었는가」만 덧붙는다: %s" % [t for t in _TEXTS11 if kf.key_text(t)[0] != kf.kw_key(t)])
+
+
+def _in11(key, text):
+    return kf.key_in_text(key, kf.key_text(text))
+
+
+_NO11 = [("ml", "HTML 상세페이지"), ("ml", "html"), ("ab", "TABLET 거치대"), ("ab", "ｔａｂｌｅｔ"), ("ab", "abc"), ("ab", "cab"), ("ml", "aiml"), ("xl", "XXL"),
+         ("합성냄비패딩ab", "합성냄비패딩abc를 권합니다"), ("tv", "tvn 방송"), ("k2", "ak2"), ("ml", "mlops 방식"), ("ml", "xmlrpc")]
+_YES11 = [("ml", "500ml 용량"), ("ml", "500 ml"), ("ml", "500㎖"), ("ml", "ML"), ("ml", "AI ML 모델"), ("ml", "(ml)"), ("ml", "ml형"), ("ml", "용량ml"), ("ml", "ht ml"),
+          ("ab", "AB형"), ("ab", "ＡＢ"), ("ab", "A B"), ("ab", "tablet 과 AB"), ("xl", "2XL"), ("k2", "k20"), ("k2", "가k2"), ("tv", "LG TV 거치대"),
+          ("합성냄비패딩ab", "합성 냄비 패딩 ＡＢ를 권합니다"), ("합성냄비패딩ab", "합 성 냄 비 패 딩 a b"), ("패딩", "패딩턴"), ("냄비", "스텐냄비abc"),
+          ("ml", "ML model 방식"), ("ml", "use ML model"), ("ab", "tab ab let"), ("합성냄비패딩ab", "합성냄비패딩 AB set")]
+ok(kf.key_text("ab  cd	e")[1] == [True, False, True, False, True] and kf.key_text(chr(0x3000) + "가 ＡＢ")[1] == [True, True, False] and kf.key_text("")[1] == [],
+   "K2: 공백 표시는 「이 글자 바로 앞에 공백이 있었는가」다(글의 첫 글자는 늘 경계)")
+ok(kf.key_in_text("ml", ("html", [])) and kf.key_in_text("ml", ("html", [True])) and not kf.key_in_text("ml", ("html", [True, False, False, False])),
+   "K2: 공백 표시가 글자열과 어긋나면 경계를 모르는 것이다 — 종전처럼 글자 겹침으로 걸린다(빼는 쪽)")
+ok(not any(_in11(k, t) for k, t in _NO11) and all(_in11(k, t) for k, t in _YES11) and not _in11("", "가나다") and not _in11("ab", ""),
+   "K2: 열쇠의 가장자리가 영문자면 공백 없이 붙은 영문자 옆에서는 걸리지 않는다 — 숫자 · 한글 · 기호 · 공백 옆과 한글 열쇠는 종전 그대로: %s / %s"
+   % ([(k, t) for k, t in _NO11 if _in11(k, t)], [(k, t) for k, t in _YES11 if not _in11(k, t)]))
 
 print(f"keyword_fit: {passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)
