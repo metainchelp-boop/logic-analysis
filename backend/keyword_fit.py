@@ -38,9 +38,11 @@
      (2026-12-15 대표 「추천대로」 · _protected). 메인 키워드는 이 모듈이 확실히 아는 낱말이라 그 안의 글자는 메인 키워드의 것이다.
      「뜻(의미)」이 아닌 말 속의 '뜻'('따뜻한' · '뜨뜻한' · '뜻깊은' · '뜻밖') 도 표지로 치지 않는다(NOT_MEANING_WORDS).
      표지를 **세는 곳**(has_marker)과 **떼는 곳**(_drop_words — 붙은 말 · 같은 종류의 다른 상품 검사)이 같은 규칙을 쓴다.
-     세는 곳은 **받은 열쇠** 그대로의 자리, 붙은 말 검사는 그 검사가 메인 키워드를 찾는 꼴(꾸밈말 · 규격을 뗀 꼴)의 자리를 본다 —
-     그 검사에서는 메인 키워드 안의 시즌어('성탄 다이어트도시락' 의 '성탄')도 떼지 않는다. 메인 키워드가 부서지면 붙은 말 검사를 건너뛰어
-     다른 형태 · 다른 대상 상품('…라면' · '유아 …' · '반려견 유모차 프리미엄 이불')이 공략 키워드로 들어온다.
+     세는 곳은 **받은 열쇠** 그대로의 자리를 본다. 떼는 곳에서 메인 키워드 자리는 붙은 말 검사가 메인 키워드를 찾는 꼴(꾸밈말 · 규격을 뗀 꼴)의
+     자리를 본다 — 그 검사에서는 메인 키워드 안의 시즌어('성탄 다이어트도시락' 의 '성탄')도 떼지 않는다. 메인 키워드가 부서지면 붙은 말 검사를
+     건너뛰어 다른 형태 · 다른 대상 상품('…라면' · '유아 …' · '반려견 유모차 프리미엄 이불')이 공략 키워드로 들어온다.
+     「뜻」이 아닌 말 자리는 떼는 곳에서도 세는 곳과 같이 **받은 열쇠**에서 본다 — 꾸밈말 · 시즌어를 떼고 나서 새로 붙은 '따뜻'('따 성탄 뜻한' ·
+     '따 수제 뜻한')은 보호하지 않는다(종전대로 '뜻' 을 뗀다). 떼는 곳의 보호 자리는 시즌어 · 정보 탐색어를 떼기 전에 한 번만 정한다(_drop_season_info).
      꾸밈말 떼기(strip_modifiers)는 바꾸지 않았다 — 메인 키워드도 같은 규칙으로 떼므로 서로 맞는다.
 
 ⚠️ 의존성 없음(표준 라이브러리만) — 배포 회귀 게이트가 fastapi 없이 import 한다.
@@ -217,8 +219,18 @@ def _protected(s: str, main=None) -> list:
       · 메인 키워드가 놓인 자리 — 적은 그대로의 열쇠(_kw)와 다른 판정이 쓰는 꼴(main_forms) 둘 다, 두 글자 이상일 때만. 몇 번 나오든 모두.
       · NOT_MEANING_WORDS 가 놓인 자리 — main 과 상관없이 늘.
     걸쳐 놓인 표지(자리 밖으로 한 글자라도 나간 것)는 여기서 가리지 않는다 — 앞 가장자리에 걸친 것은 _guarded 의 몫이다."""
+    return _main_spans(s, main) + _nm_spans(s)
+
+
+def _main_spans(s: str, main=None) -> list:
+    """s 에서 메인 키워드가 놓인 자리 — 적은 그대로의 열쇠(_kw)와 main_forms 둘 다, 두 글자 이상일 때만. main 이 없으면 []."""
     forms = [f for f in dict.fromkeys([_kw(main), *main_forms(main)]) if len(f) >= 2] if main else []
-    return [sp for f in (*forms, *NOT_MEANING_WORDS) for sp in _spans(s, f)]
+    return [sp for f in forms for sp in _spans(s, f)]
+
+
+def _nm_spans(s: str) -> list:
+    """s 에서 NOT_MEANING_WORDS('따뜻' · '뜻깊' …)가 놓인 자리."""
+    return [sp for f in NOT_MEANING_WORDS for sp in _spans(s, f)]
 
 
 def _inside(i: int, j: int, spans) -> bool:
@@ -346,35 +358,50 @@ def has_marker(candidate, markers, main=None) -> bool:
     return False
 
 
-def _drop_info(x: str, main=None) -> str:
-    """x(열쇠 꼴)에서 정보 탐색어를 뗀다 — 긴 것부터, 왼쪽부터 겹치지 않게(종전의 str.replace 차례 그대로). 보호 자리 안은 두고(_drop_words)."""
-    return _drop_words(x, sorted(INFO_INTENT_WORDS, key=len, reverse=True), main)
-
-
-def _drop_words(x: str, words, main=None) -> str:
+def _drop_words(x: str, words, main=None, keep=None, at=None) -> str:
     """x 에서 words 를 주어진 차례로 하나씩, 왼쪽부터 겹치지 않게 뗀다(종전의 ``for w in words: x = x.replace(w, "")`` 그대로).
-    보호 자리(_protected — 떼기 전 x 에서 정한다) 안에 통째로 든 것은 떼지 않는다. 보호 자리가 없으면 종전과 한 글자도 같다.
-    ⚠️ 보호 자리는 **받은 x 에서** 찾는다 — 붙은 말 검사(_attached_sides)는 꾸밈말 · 규격을 뗀 꼴에서 메인 키워드를 찾으므로,
-       떼고 나서 붙어 생긴 메인 키워드 자리도 그 검사에서는 보호한다('반려견 유모차 프리미엄 이불' → '반려견유모차이불' 의 '유모차이불').
-       그 검사가 메인 키워드를 찾은 자리를 다른 사전 떼기가 부수지 않게 하는 것이다(독립 확인 1차(후속 2) A4 · 2026-12-15)."""
-    keep = _protected(x, main)
+    보호 자리 keep 안에 통째로 든 것은 떼지 않는다. 보호 자리가 없으면 종전과 한 글자도 같다.
+    keep 을 주지 않으면 떼기 전 x 에서 정한다(_protected(x, main)). ``at`` 은 x 의 글자마다 keep 이 쓰는 자리(주지 않으면 x 의 자리 그대로)다 —
+    떼기 전 글(받은 열쇠)의 자리로 keep 을 정해 두고 넘기면, 떼는 도중에 새로 붙어 생긴 말은 보호 자리가 되지 않는다.
+    여러 사전(시즌어 → 정보 탐색어)을 한 번에 넘기면 보호 자리는 처음 x 에서 한 번만 정하고 끝까지 원래 자리째 둔다
+    ('따 성탄 뜻한' 에서 '성탄' 을 떼고 붙은 '따뜻' 은 보호하지 않는다 — 독립 확인 2차(후속 2) A4 · 2026-12-15)."""
+    if keep is None:
+        keep = _protected(x, main)
     if not keep:
         for w in words:
             x = x.replace(w, "")
         return x
-    pos = list(range(len(x)))
+    at = list(range(len(x))) if at is None else at
+    idx = list(range(len(x)))                             # 아직 남은 x 의 글자 자리
     for w in words:
-        t = "".join(x[p] for p in pos)
+        t = "".join(x[i] for i in idx)
         cut, k = set(), t.find(w)
         while k >= 0:
-            if _inside(pos[k], pos[k + len(w) - 1] + 1, keep):
+            if _inside(at[idx[k]], at[idx[k + len(w) - 1]] + 1, keep):
                 k = t.find(w, k + 1)                      # 보호 자리 안 — 두고 다음 자리를 본다
                 continue
             cut.update(range(k, k + len(w)))
             k = t.find(w, k + len(w))
         if cut:
-            pos = [p for n, p in enumerate(pos) if n not in cut]
-    return "".join(x[p] for p in pos)
+            idx = [p for n, p in enumerate(idx) if n not in cut]
+    return "".join(x[i] for i in idx)
+
+
+def _drop_season_info(x: str, keep, at) -> str:
+    """시즌어를 떼고 정보 탐색어를 뗀다(종전 차례 그대로 — 시즌어 차례대로, 정보 탐색어는 긴 것부터).
+    보호 자리 keep 은 받은 열쇠의 자리(at = x 의 글자마다 받은 열쇠 안 자리)로 정해 두고 끝까지 원래 자리째 둔다."""
+    return _drop_words(x, [*(w for w, _ in SEASON_WORDS), *sorted(INFO_INTENT_WORDS, key=len, reverse=True)], keep=keep, at=at)
+
+
+def _strip_at(s: str, main=None) -> list:
+    """strip_modifiers 와 똑같이 떼고 남은 글자들의 s(열쇠 꼴) 안 자리 — ''.join(s[p] for p in _strip_at(_kw(k), main)) == strip_modifiers(k, main)."""
+    if not main:
+        return _strip_kept(s)
+    out, off = [], 0
+    for seg, kept in _segments(s, main_forms(main)):
+        out += [off + p for p in (range(len(seg)) if kept else _strip_kept(seg))]
+        off += len(seg)
+    return out
 
 
 # ── 문장에서 열쇠 찾기 (2026-12-15) — 영문 낱말은 통째로 견준다 ──
@@ -679,9 +706,10 @@ def is_other_variety(candidate, product: dict, keyword: str, cores) -> bool:
     c = strip_modifiers(candidate, keyword)
     if not main or not c or main in c:
         return False
-    for w, _ in SEASON_WORDS:
-        c = c.replace(w, "")
-    c = _drop_info(c)        # 「뜻」이 아닌 말 속의 '뜻' 은 두고 뗀다('따뜻한' 이 '따한' 이 되지 않게) — 메인 키워드는 위에서 이미 없는 것을 봤다
+    # 「뜻」이 아닌 말 속의 '뜻' 은 두고 뗀다('따뜻한' 이 '따한' 이 되지 않게) — 그 말은 세는 곳(has_marker)과 같이 **받은 열쇠에 그대로 있을 때만** 이다.
+    # 꾸밈말 · 시즌어를 떼고 나서 새로 붙은 '따뜻'('따 성탄 뜻한')은 보호하지 않는다(독립 확인 2차(후속 2) A4). 메인 키워드는 위에서 이미 없는 것을 봤다.
+    s = _kw(candidate)
+    c = _drop_season_info(c, _nm_spans(s), _strip_at(s, keyword))
     hit = max((x for x in (cores or []) if x and x != main and x in c), key=len, default="")
     if not hit:
         return False
@@ -697,18 +725,27 @@ def _attached_sides(candidate, keyword: str):
     「앞말 + 메인 키워드」 꼴 후보(_guarded)는 메인 키워드를 그대로 두고 앞말만 뗀다 — 걸친 글자를 떼면 메인 키워드가 부서져 붙은 말을 볼 수 없다
     ('발효능이버섯' 에서 '효능' 을 떼면 '발이버섯' — 앞에 붙은 '발효' 를 놓친다)."""
     main = strip_modifiers(keyword) or _kw(keyword)
-    segs = [(seg if kept else _strip_plain(seg), kept) for seg, kept in _segments(_kw(candidate), main_forms(keyword))]
+    s = _kw(candidate)
+    segs, ats, off = [], [], 0                            # 토막마다 꾸밈말 · 규격을 뗀 글과 남은 글자의 받은 열쇠 안 자리
+    for seg, kept in _segments(s, main_forms(keyword)):
+        p = list(range(len(seg))) if kept else _strip_kept(seg)
+        segs.append(("".join(seg[q] for q in p), kept))
+        ats.append([off + q for q in p])
+        off += len(seg)
     c = "".join(seg for seg, _ in segs)
     if not main or not c or main not in c or c == main:
         return None
+    nm = _nm_spans(s)
 
-    def _clean(x):
+    def _clean(x, at):
         # 메인 키워드 안에 통째로 든 시즌어 · 정보 탐색어는 떼지 않는다 — 떼면 메인 키워드가 부서져 붙은 말을 못 본다
-        # ('다이어트도시락' 의 '다이어트' · '성탄 다이어트도시락' 의 '성탄' — 독립 확인 1차(후속 2) A3). 보호 자리는 이 꼴(꾸밈말 · 규격을 뗀 꼴)에서 정한다.
-        x = _drop_words(x, [w for w, _ in SEASON_WORDS], keyword)
-        return _drop_info(x, keyword)
+        # ('다이어트도시락' 의 '다이어트' · '성탄 다이어트도시락' 의 '성탄' — 독립 확인 1차(후속 2) A3).
+        # 메인 키워드 자리는 이 검사가 메인 키워드를 찾는 꼴(꾸밈말 · 규격을 뗀 꼴)에서 정한다(A4) · 「뜻」이 아닌 말 자리는 세는 곳과 같이 받은 열쇠에서 정한다.
+        # 둘 다 시즌어 · 정보 탐색어를 떼기 전에 한 번만 정하고 끝까지 원래 자리째 둔다 — 떼고 나서 새로 붙은 말은 보호하지 않는다(독립 확인 2차(후속 2) A4).
+        keep = [(at[a], at[b - 1] + 1) for a, b in _main_spans(x, keyword)] + nm
+        return _drop_season_info(x, keep, at)
 
-    parts = [seg if kept else _clean(seg) for seg, kept in segs]
+    parts = [seg if kept else _clean(seg, at) for (seg, kept), at in zip(segs, ats)]
     c = "".join(parts)
     i = c.find(main)
     for n, (seg, kept) in enumerate(segs):                # 믿는 자리가 있으면 그 자리에서 가른다(떼고 난 앞말에 새로 생긴 같은 글자를 고르지 않는다)
