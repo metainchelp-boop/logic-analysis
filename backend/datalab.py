@@ -118,10 +118,10 @@ CATEGORY_MAP = {
 }
 
 # 부분 매칭 (category1 텍스트 → 코드)
-def _find_category_code(cat1_name: str) -> str:
-    """카테고리 이름으로 코드 찾기 (부분 매칭)"""
+def _match_category_code(cat1_name: str):
+    """대분류 이름 → 코드. 못 찾으면 None(기본값으로 채우지 않는다 — 채우는 것은 _find_category_code)."""
     if not cat1_name:
-        return "50000008"  # 기본: 생활/건강
+        return None
     # 정확 매칭
     if cat1_name in CATEGORY_MAP:
         return CATEGORY_MAP[cat1_name]
@@ -144,7 +144,20 @@ def _find_category_code(cat1_name: str) -> str:
     for kw, code in kw_map.items():
         if kw in cat1_name:
             return code
-    return "50000008"
+    return None
+
+
+def _find_category_code(cat1_name: str) -> str:
+    """카테고리 이름으로 코드 찾기 (부분 매칭). 못 찾으면 기본: 생활/건강."""
+    return _match_category_code(cat1_name) or "50000008"
+
+
+def category_known(cat1_name) -> bool:
+    """이 대분류 이름을 쇼핑인사이트 분류 코드로 바꿀 수 있는가.
+
+    못 바꾸면 analyze_datalab 은 「생활/건강」 기본 코드로 잰다 — 그 값은 이 상품의 분류가 아니다.
+    맞춤제안서가 쇼핑인사이트를 다시 받기 전에 이것으로 가린다(2026-12-14 검증 지적)."""
+    return bool(_match_category_code(str(cat1_name or "").strip()))
 
 
 # ==================== 중/소분류 카테고리 코드 런타임 확인 ====================
@@ -681,6 +694,10 @@ def get_yoy_growth_from_trend(trend_data: dict) -> dict:
 
 
 # ==================== 카테고리 인기 키워드 ====================
+#: 분류 인기 키워드 보관 이름의 끝 — 값의 뜻이 바뀌면 숫자를 올려 옛 보관값을 읽지 않게 한다('#catkw' = 못 받은 것을 지수 0 으로 채우던 판).
+CATKW_CACHE_SUFFIX = "#catkw2"
+
+
 def get_category_popular_keywords(keyword: str, category_code: str, related_keywords: list = None,
                                   sub_cid: str = None, sub_name: str = "") -> dict:
     """카테고리 내 연관 키워드의 트렌드 비교 → 인기 + 급상승 분류.
@@ -688,7 +705,13 @@ def get_category_popular_keywords(keyword: str, category_code: str, related_keyw
     sub_cid(상품 중/소분류 코드)가 있으면 그 기준으로 먼저 산정 — 무관 키워드(예: '쌀 10kg')는
     그 카테고리 검색 비중이 0이라 자연 탈락한다(건의 2026-07, 실측 검증). 결과가 빈약하면
     (인기 3개 미만 또는 급상승 0건) 대분류 기준으로 폴백해 기존 동작을 보장한다
-    (2026-07-20 '급상승 빈칸' 사고 재발 방지 — 어떤 경우에도 기존보다 나빠지지 않음)."""
+    (2026-07-20 '급상승 빈칸' 사고 재발 방지 — 어떤 경우에도 기존보다 나빠지지 않음).
+
+    ⚠️ 2026-12-14(독립 확인 2차 L4) — 「못 받은 것」과 「지수 0」을 가른다.
+       데이터랩이 답하지 않은 묶음(한도 소진 · 오류 · 빈 응답)의 키워드는 목록에 넣지 않는다 — 종전엔 지수 0 으로 넣어
+       데이터랩을 한 번도 못 부르고도 연관 키워드가 그대로 「분류 인기 키워드」로 나갔고, 그 값이 24시간 보관됐다.
+       한 묶음도 답을 못 받았으면 빈 dict 를 돌려준다(보관하지 않는다 → 다음 호출에서 다시 받는다).
+       「답을 받았다」는 물은 키워드의 줄이 하나라도 온 묶음만 센다 — 다른 제목의 줄만 온 응답은 못 받은 것이다(3차 L4)."""
     if not related_keywords or len(related_keywords) < 2:
         return {}
 
@@ -700,6 +723,7 @@ def get_category_popular_keywords(keyword: str, category_code: str, related_keyw
 
     def _compute(code):
         popular, rising = [], []
+        answered = 0   # 데이터랩이 답한 묶음 수 — 0 이면 「못 받았다」(지수 0 과 다르다)
         # 2번에 나눠서 호출 (5개씩) — 최근 2개월 한 번에 조회하여 전월 대비 성장률 계산
         for batch_start in range(0, len(kw_list), 5):
             batch = kw_list[batch_start:batch_start + 5]
@@ -712,20 +736,31 @@ def get_category_popular_keywords(keyword: str, category_code: str, related_keyw
             }
             data = _datalab_post("category/keywords", body)
 
-            cur_map, prev_map = {}, {}
-            if data and "results" in data:
-                for r in data["results"]:
-                    name = r.get("title", "")
-                    pts = r.get("data", [])
-                    if len(pts) >= 2:
-                        cur_map[name] = pts[-1].get("ratio", 0)
-                        prev_map[name] = pts[-2].get("ratio", 0)
-                    elif len(pts) == 1:
-                        cur_map[name] = pts[0].get("ratio", 0)
+            rows = data.get("results") if isinstance(data, dict) else None
+            if not isinstance(rows, list) or not rows:
+                continue   # 이 묶음은 못 받았다 — 받지 못한 키워드를 지수 0 으로 지어내지 않는다
+            cur_map, prev_map, seen = {}, {}, set()
+            for r in rows:
+                if not isinstance(r, dict):
+                    continue
+                name = r.get("title", "")
+                seen.add(name)
+                pts = r.get("data") or []
+                if len(pts) >= 2:
+                    cur_map[name] = pts[-1].get("ratio", 0)
+                    prev_map[name] = pts[-2].get("ratio", 0)
+                elif len(pts) == 1:
+                    cur_map[name] = pts[0].get("ratio", 0)
 
+            # 「답을 받았다」는 **우리가 물은 키워드의 줄이 하나라도 왔을 때**다 — 다른 제목의 줄만 왔으면 못 받은 것(독립 확인 3차 L4).
+            if not any(kw["keyword"] in seen for kw in batch):
+                continue
+            answered += 1
             for kw in batch:
                 name = kw["keyword"]
-                cur_val = cur_map.get(name, 0)
+                if name not in seen:
+                    continue   # 응답에 이 키워드 줄이 없다 — 못 받은 것
+                cur_val = cur_map.get(name, 0)   # 줄은 왔는데 값이 비었으면 그 분류에서 지수 0(데이터랩이 답한 0)
                 prev_val = prev_map.get(name, 0)
                 growth = round((cur_val - prev_val) / prev_val * 100, 1) if prev_val > 0 else 0
                 entry = {
@@ -740,11 +775,11 @@ def get_category_popular_keywords(keyword: str, category_code: str, related_keyw
 
         popular.sort(key=lambda x: -x["currentIndex"])   # 인기: 현재 지수
         rising.sort(key=lambda x: -x["growth"])          # 급상승: 성장률
-        return popular, rising
+        return popular, rising, answered
 
     # 1차: 상품 소분류 기준 — 카테고리 밖 키워드(지수 0)는 인기 목록에서 자연 제외
     if sub_cid:
-        popular, rising = _compute(sub_cid)
+        popular, rising, _answered = _compute(sub_cid)
         popular = [e for e in popular if e["currentIndex"] > 0]
         if len(popular) >= 3 and len(rising) >= 1:
             return {
@@ -756,8 +791,11 @@ def get_category_popular_keywords(keyword: str, category_code: str, related_keyw
             }
         logger.info(f"카테고리 키워드: '{sub_name}' 기준 빈약(인기 {len(popular)}·급상승 {len(rising)}) → 대분류 폴백")
 
-    # 2차(기본): 대분류 기준 — 기존 동작 그대로
-    popular, rising = _compute(category_code)
+    # 2차(기본): 대분류 기준 — 데이터랩이 답한 묶음이 있으면 기존 동작 그대로
+    popular, rising, answered = _compute(category_code)
+    if not answered:
+        logger.info("카테고리 키워드: 데이터랩 응답을 받지 못함 — 목록을 만들지 않는다(보관하지 않음)")
+        return {}
     return {
         "popular": popular[:10],
         "rising": rising[:5],
@@ -766,13 +804,17 @@ def get_category_popular_keywords(keyword: str, category_code: str, related_keyw
 
 # ==================== 통합 분석 함수 ====================
 def analyze_datalab(keyword: str, category1: str = "", related_keywords: list = None,
-                    category2: str = "", category3: str = "") -> dict:
+                    category2: str = "", category3: str = "", skip=()) -> dict:
     """모든 데이터랩 분석을 한 번에 실행 (지표별 24시간 재사용 — 2026-09-23 · 종전 1시간).
 
     ★ 지표별 개별 캐시(2026-07 검수 시스템): 성공한 지표는 보존하고 실패(빈값) 지표만
       다음 호출에서 재조회한다 → 검수 재조회 시 성공분은 API를 다시 쓰지 않아
       쿼터 낭비 없이 실데이터를 채울 수 있다. (기존 '전체 캐시'는 성별·연령이 빠지면
-      성공한 트렌드까지 통째로 버려 재실행마다 쿼터를 태우는 악순환이 있었음.)"""
+      성공한 트렌드까지 통째로 버려 재실행마다 쿼터를 태우는 악순환이 있었음.)
+
+    ``skip`` — 받지 않을 지표 이름("trend" · "weekday"). 맞춤제안서가 월별·요일 추이를 통합검색에서 이미 받았을 때
+      쇼핑인사이트의 같은 지표를 또 부르지 않으려고 쓴다(호출 2회 절약). 기본은 전부 받는다(종전 그대로)."""
+    skip = frozenset(skip or ())
     if not NAVER_CLIENT_ID or not NAVER_CLIENT_SECRET:
         logger.warning("데이터랩: 네이버 API 키 미설정")
         return {}
@@ -818,7 +860,8 @@ def analyze_datalab(keyword: str, category1: str = "", related_keywords: list = 
     # 3. 24개월 트렌드 (트렌드 차트 + 성장률 + 시즌 모두 커버, API 1건)
     trend_raw = None
     try:
-        trend_raw = _cached(kbase + "#trend", lambda: get_trend_24m(keyword, cat_code))
+        if "trend" not in skip:
+            trend_raw = _cached(kbase + "#trend", lambda: get_trend_24m(keyword, cat_code))
         if trend_raw:
             # 프론트에는 allMonths 제외 (내부 성장률 계산용)
             result["trend"] = {k: v for k, v in trend_raw.items() if k != "allMonths"}
@@ -836,7 +879,7 @@ def analyze_datalab(keyword: str, category1: str = "", related_keywords: list = 
 
     # 5. 요일별 검색 패턴
     try:
-        weekday = _cached(kbase + "#weekday", lambda: get_weekday_pattern(keyword, cat_code))
+        weekday = None if "weekday" in skip else _cached(kbase + "#weekday", lambda: get_weekday_pattern(keyword, cat_code))
         if weekday:
             result["weekday"] = weekday
     except Exception as e:
@@ -854,8 +897,11 @@ def analyze_datalab(keyword: str, category1: str = "", related_keywords: list = 
     # 7. 카테고리 인기 키워드 (키에 중/소분류·연관키워드 반영)
     if related_keywords:
         try:
+            # ⚠️ 보관 이름 끝을 '#catkw' → '#catkw2' 로 바꿨다(2026-12-14 독립 확인 3차 L4).
+            #    종전 판은 데이터랩을 못 부르고도 연관 키워드를 지수 0 으로 채운 목록을 24시간 보관했다.
+            #    같은 이름으로 읽으면 배포 뒤 하루 동안 그 값이 「받은 값」으로 되살아난다 → 옛 이름은 읽지 않는다(하루 뒤 저절로 지워진다).
             ck_key = _cache_key(keyword, "|".join([category1 or "", category2 or "", category3 or ""]),
-                                related_keywords) + "#catkw"
+                                related_keywords) + CATKW_CACHE_SUFFIX
 
             def _fetch_catkw():
                 sub_cid, sub_name = _resolve_subcategory_cid(category1, category2, category3)
@@ -1058,6 +1104,56 @@ def _proposal_search_window(keyword: str, last):
            "endDate": dates[-1], "weeks": weeks}
     _cache_set(key, out)
     return out, False
+
+
+def get_proposal_search_days(keyword: str):
+    """통합검색 일간 상대지수 28일(어제까지 꼭 4주) — 맞춤제안서의 요일별 검색 지수에 쓴다(2026-12-14).
+
+    쇼핑인사이트 요일 값은 상품 분류를 알아야 나오는데, 분류를 못 읽은 분석에서는 통째로 비었다.
+    통합검색은 키워드만으로 조회된다. 하루라도 빠지거나 다른 기간이 오면 None(반쪽 자료로 요일을 말하지 않는다)."""
+    keyword = keyword.strip()
+    if not keyword or not DATALAB_SEARCH_CLIENT_ID or not DATALAB_SEARCH_CLIENT_SECRET:
+        return None
+    last = datetime.now(timezone(timedelta(hours=9))).date() - timedelta(days=1)
+    start = last - timedelta(days=27)
+    key = f"proposal-search-days-v1|{last}|{keyword}"
+    cached = _cache_get(key)
+    if cached is not None:
+        return cached
+
+    result = _datalab_search_post(_search_body(keyword, start.isoformat(), last.isoformat(), "date"))
+    if (not isinstance(result, dict) or result.get("startDate") != start.isoformat()
+            or result.get("endDate") != last.isoformat() or result.get("timeUnit") != "date"):
+        return None
+    groups = result.get("results")
+    if not isinstance(groups, list) or len(groups) != 1 or not isinstance(groups[0], dict):
+        return None
+    group = groups[0]
+    if group.get("title") != keyword or group.get("keywords") != [keyword]:
+        return None
+    points = group.get("data")
+    if not isinstance(points, list) or len(points) != 28:
+        return None
+
+    by_day = {}
+    for point in points:
+        if not isinstance(point, dict) or not isinstance(point.get("period"), str):
+            return None
+        ratio = point.get("ratio")
+        if type(ratio) not in (int, float) or not 0 <= ratio <= 100:
+            return None
+        by_day[point["period"]] = ratio
+    dates = [(start + timedelta(days=i)).isoformat() for i in range(28)]
+    if set(by_day) != set(dates):
+        return None
+    shown = [{"date": day, "ratio": round(by_day[day], 1)} for day in dates]
+    if max(point["ratio"] for point in shown) <= 0:
+        return None
+
+    out = {"source": "NAVER_DATALAB_SEARCH", "timeUnit": "date", "keyword": keyword,
+           "startDate": dates[0], "endDate": dates[-1], "days": shown}
+    _cache_set(key, out)
+    return out
 
 
 def _month_shift(year: int, month: int, delta: int):

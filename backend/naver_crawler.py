@@ -20,6 +20,8 @@ import logging
 from typing import Optional, Dict, List, Tuple
 from urllib.parse import urlparse, parse_qs
 
+import detail_extras as _detail_extras   # 표준 라이브러리만 — 스토어 관심고객수·상품명(2026-12-14)
+
 logger = logging.getLogger(__name__)
 
 # ==================== 환경변수 ====================
@@ -2605,4 +2607,7 @@ def analyze_detail_page(html: str, product_url: str = "") -> Dict:
         "storeInfo": extract_store_display_name(html, product_url),
         # 판매자 태그 — 키워드 적합도 판정용(2026-11-16 가산). 못 찾으면 []
         "sellerTags": extract_seller_tags(html),
+        # 스토어 관심고객수(알림받기 수) · 상품명(og:title) — 맞춤제안서용(2026-12-14 가산). 못 읽으면 None · ""
+        "storeFans": _detail_extras.store_fans(html),
+        "productName": _detail_extras.product_name(html),
     }

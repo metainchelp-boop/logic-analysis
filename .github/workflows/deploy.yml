@@ -127,6 +127,16 @@ jobs:
       - name: Keyword fit regression (상품에 맞는 키워드만)
         run: python backend/tests/test_keyword_fit.py
 
+      # 맞춤제안서 요일별 검색 지수(2026-12-14 영업팀 요청) — 통합검색 일별 28일. 하루라도 빠지거나
+      # 다른 기간·다른 검색어가 오면 쓰지 않는다(반쪽 자료로 요일을 말하지 않는다). 네트워크 미사용.
+      - name: 회귀 — 제안서 요일별 검색 지수(통합검색 일별 28일)
+        run: python backend/tests/test_proposal_search_days.py
+
+      # 분류 인기 키워드(2026-12-14 독립 확인) — 데이터랩이 답하지 않은 것(한도 소진 · 오류)을 지수 0 으로 지어내지 않는다.
+      # 못 받았으면 목록도 보관도 「올바른 분류로 다시 받았다」 표시도 만들지 않는다. 네트워크 미사용.
+      - name: 회귀 — 분류 인기 키워드(못 받은 것과 지수 0 을 가른다)
+        run: python backend/tests/test_category_popular_keywords.py
+
       # 업체 삭제 자식 정리 회귀(2026-09-11) — 하드삭제 경로가 5개인데 지우는 자식이
       # 제각각이었다. clients.py 의 연결만 PRAGMA foreign_keys 를 안 켜 CASCADE 가 안 돌았고,
       # 그 경로로 지운 업체의 분석·순위이력이 통째로 고아가 됐다.

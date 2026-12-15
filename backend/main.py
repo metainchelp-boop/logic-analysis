@@ -1672,6 +1672,9 @@ def detail_page_analyze(req: DetailPageAnalysisRequest, current_user: dict = Dep
                 "storeInfo": result.get("storeInfo") or {"name": "", "source": ""},
                 # 판매자 태그 — 키워드 적합도 판정용(2026-11-16 가산)
                 "sellerTags": result.get("sellerTags") or [],
+                # 스토어 관심고객수(알림받기 수) · 상품명 — 맞춤제안서용(2026-12-14 가산 · 화면은 이 칸을 읽지 않는다)
+                "storeFans": result.get("storeFans"),
+                "productName": result.get("productName") or "",
             }
         }
     except Exception as e:
@@ -3535,6 +3538,28 @@ class SalesBundleRequest(BaseModel):
     payload: Dict[str, Any]
 
 
+def _proposal_fetchers():
+    """맞춤제안서 재료에 서버가 더 받아 붙이는 자료(2026-12-14 영업팀 요청 — 월별·요일 검색 추이가 틀리거나 비었다).
+
+    · search_months / search_days — 네이버 통합검색 월별 13개월 · 일별 28일(키워드만으로 조회 · 24시간 재사용)
+    · datalab — 상품 분류를 못 읽어 「생활/건강」 기본 분류로 잰 쇼핑인사이트를 상세페이지의 분류로 다시 받는다
+      (category_known — 그 분류를 코드로 바꿀 수 없으면 다시 받지 않는다 · skip — 통합검색에서 받은 추이는 또 받지 않는다)
+    어느 것이 실패해도 제안서는 나온다(그 칸이 「미확인」이 될 뿐).
+
+    안전 밸브 — 데이터랩 하루 한도가 빠듯해지면 서버 .env 에 PROPOSAL_EXTRA_FETCH_ENABLED=false 를 넣고 **컨테이너를 다시 띄워** 끈다
+    (값은 프로세스가 뜰 때 읽는다 — .env 만 고쳐서는 바뀌지 않는다 · compose env_file).
+    끄면 화면이 받아 둔 자료만으로 제안서를 만든다(종전 동작)."""
+    if os.getenv("PROPOSAL_EXTRA_FETCH_ENABLED", "true").strip().lower() in ("false", "0", "off", "no"):
+        return {}
+    import datalab as _dl
+    return {
+        "search_months": _dl.get_proposal_search_months,
+        "search_days": _dl.get_proposal_search_days,
+        "datalab": lambda kw, c1, c2, c3, rel, skip=(): _dl.analyze_datalab(kw, c1, rel, c2, c3, skip=skip),
+        "category_known": _dl.category_known,
+    }
+
+
 @app.post("/api/sales-bundle")
 def sales_bundle_put(req: SalesBundleRequest, current_user: dict = Depends(get_current_user)):
     """영업 자료 인계 — 받아 둔 자료를 보관하고 키를 돌려준다 (인증 필수)."""
@@ -3545,7 +3570,7 @@ def sales_bundle_put(req: SalesBundleRequest, current_user: dict = Depends(get_c
         # 맞춤제안서 v3 — 제안서 재료·문장을 붙여 보관한다(실패해도 원본은 그대로 보관).
         try:
             import proposal_v3
-            payload = proposal_v3.enrich(payload)
+            payload = proposal_v3.enrich(payload, fetch=_proposal_fetchers())
         except Exception as e:
             logger.warning(f"[sales-bundle] 제안서 v3 정리 생략: {e}")
     conn = _get_conn()
@@ -4390,6 +4415,8 @@ def compute_advertiser_report(keyword: str, product_url: str, enqueue_on_miss: b
                     "current_rank": rank,
                     "page_number": page,
                     "total_searched": len(page1_products),
+                    # 순위를 실제로 찾아본 깊이(2026-12-14 가산) — 「몇 위 안에서 못 찾았는지」를 제안서에 적는다
+                    "searched_depth": len(all_products),
                     "is_on_page1": rank is not None and rank <= 40,
                 },
                 "competitor_comparison": {
