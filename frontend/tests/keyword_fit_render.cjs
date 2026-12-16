@@ -105,7 +105,10 @@ function props(tags, related) {
   await mount(props(['밀크초콜릿'], ['말차초콜릿', '밀크초콜릿', '카카오닙스'])); await page.waitForTimeout(1600);
 
   const txt = await page.evaluate(() => document.getElementById('harness').innerText);
-  check('직원 화면 — 제외 목록 전체 개수와 표시 개수', /제외된 키워드 102개 \(검색량 상위 2개만 표시\)/.test(txt.replace(/\s+/g, ' ')), (txt.match(/제외된 키워드[^\n]{0,60}/) || [''])[0]);
+  check('직원 화면 — 뺀 키워드 전체 개수와 보이는 개수', /뺀 키워드 102개 \(검색이 많은 2개만 보입니다\) — 영업 담당만 봅니다/.test(txt.replace(/\s+/g, ' ')), (txt.match(/뺀 키워드[^\n]{0,60}/) || [''])[0]);
+  const opened = await page.evaluate(() => { document.querySelectorAll('#harness details').forEach(d => { d.open = true; }); return document.getElementById('harness').innerText; });
+  check('직원 화면 — 펼친 칸: 뺀 이유 · 기준 날짜(점 모양) · 옛 말 없음', opened.includes('뺀 이유') && opened.includes('기준 날짜 2026.11.21') && !/제외 사유|제외된 키워드|판정 기준일/.test(opened),
+    (opened.match(/기준 날짜[^\n]{0,30}/) || [''])[0]);
   const html = await page.evaluate(() => {
     const outer = document.querySelector('#root .report-main'); const parent = outer && outer.parentNode; const next = outer && outer.nextSibling;
     if (outer) outer.remove();
@@ -116,7 +119,7 @@ function props(tags, related) {
   await p2.setContent(html, { waitUntil: 'load' });
   const exp = (await p2.evaluate(() => document.body.innerText)).replace(/\s+/g, ' ');
   await p2.close();
-  check('전달본(내보내기)에 제외 목록이 없다', !exp.includes('제외된 키워드') && !exp.includes('같은 종류의 다른 상품'), exp.slice(0, 120));
+  check('전달본(내보내기)에 뺀 키워드 칸이 없다', !/뺀 키워드 \d/.test(exp) && !exp.includes('영업 담당만 봅니다') && !exp.includes('뺀 이유') && !exp.includes('같은 종류의 다른 상품'), exp.slice(0, 120));
   check('전달본에 상품명 후보(밀크초콜릿)는 있다', exp.includes('밀크초콜릿'));
   check('페이지 오류 0', errs.length === 0, errs.join(' | ').slice(0, 300));
   await page.close(); if (!cdp) await browser.close(); server.close();

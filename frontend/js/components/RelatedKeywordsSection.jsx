@@ -106,7 +106,7 @@ window.RelatedKeywordsSection = function RelatedKeywordsSection({ data, keyword,
                 </div>
 
                 {displayList.length === 0 ? (
-                    <EmptyState icon="💎" text={tab === 'golden' ? (passedSet && goldenAll.length ? '이 상품에 맞는 황금 키워드가 없습니다 (아래 「제외된 키워드」 참고)' : '황금 키워드가 없습니다 (검색량 100~5,000 + 경쟁 낮음 조건)') : '연관 키워드가 없습니다'} />
+                    <EmptyState icon="💎" text={tab === 'golden' ? (passedSet && goldenAll.length ? '이 상품에 맞는 황금 키워드가 없습니다 (아래 「뺀 키워드」에서 이유를 볼 수 있습니다)' : '황금 키워드가 없습니다 (검색량 100~5,000 + 경쟁 낮음 조건)') : '연관 키워드가 없습니다'} />
                 ) : (
                     <div className="card" style={{ padding: 0, overflow: 'hidden', borderRadius: 16 }}>
                       <div style={{ maxHeight: 540, overflowY: 'auto' }}>
@@ -176,7 +176,7 @@ window.RelatedKeywordsSection = function RelatedKeywordsSection({ data, keyword,
                                 return <span key={k.keyword} className="tag2">{k.keyword} · 월 {fmt(k.totalVolume)}</span>;
                             })}
                         </div>
-                        <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 6 }}>{fit && fit.targets ? '이 상품을 찾는 말로 판정된 키워드 중 검색량 상위 — 상품명·태그 반영 후보' : '분석 키워드와 직접 연관된 키워드 중 검색량 상위 — 상품명·태그 반영 후보'}</div>
+                        <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 6 }}>{(fit && fit.targets ? '이 상품을 찾는 말' : '분석 키워드와 바로 이어지는 키워드') + ' 가운데 검색이 많은 순서입니다. 상품명과 태그에 넣을 만한 말입니다.'}</div>
                     </div>
                 )}
 
@@ -184,13 +184,13 @@ window.RelatedKeywordsSection = function RelatedKeywordsSection({ data, keyword,
                 {excludedList.length > 0 && (
                     <details className="no-export" style={{ marginTop: 12, background: '#f8fafc', border: '1px dashed #cbd5e1', borderRadius: 10, padding: '10px 14px' }}>
                         <summary style={{ cursor: 'pointer', fontSize: 12.5, fontWeight: 700, color: '#475569' }}>
-                            🚫 제외된 키워드 {excludedTotal}개{excludedTotal > excludedList.length ? ' (검색량 상위 ' + excludedList.length + '개만 표시)' : ''} — 영업자 전용(고객 보고서·제안서에는 나가지 않습니다)
+                            🚫 뺀 키워드 {excludedTotal}개{excludedTotal > excludedList.length ? ' (검색이 많은 ' + excludedList.length + '개만 보입니다)' : ''} — 영업 담당만 봅니다(광고주 보고서·제안서에는 나가지 않습니다)
                         </summary>
                         <div style={{ fontSize: 11.5, color: '#64748b', margin: '8px 0 6px' }}>
-                            검색량이 커도 이 상품을 찾는 말이 아니면 공략 키워드·상품명 후보·제안서에서 뺍니다. 판정 기준일 {(fit.gate && fit.gate.date) || '-'}{fit.gate && fit.gate.hasTags === false ? ' · 판매자 태그 없이 판정(상품명·카테고리 기준)' : ''}
+                            검색량이 커도 이 상품을 찾는 말이 아니면 공략 키워드·상품명 후보·제안서에서 뺍니다. 기준 날짜 {String((fit.gate && fit.gate.date) || '-').replace(/-/g, '.')}{fit.gate && fit.gate.hasTags === false ? ' · 판매자 태그를 읽지 못해 상품명과 카테고리만 보고 가려냈습니다' : ''}
                         </div>
                         <table className="rt-table" style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5 }}>
-                            <thead><tr><th style={{ textAlign: 'left' }}>키워드</th><th style={{ textAlign: 'right' }}>월간 검색량</th><th style={{ textAlign: 'left' }}>제외 사유</th></tr></thead>
+                            <thead><tr><th style={{ textAlign: 'left' }}>키워드</th><th style={{ textAlign: 'right' }}>월간 검색량</th><th style={{ textAlign: 'left' }}>뺀 이유</th></tr></thead>
                             <tbody>
                                 {excludedList.map(function(x) {
                                     return (
