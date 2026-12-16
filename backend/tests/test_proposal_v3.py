@@ -1407,5 +1407,34 @@ _said16 = [t for t in ("그 가운데 이 상품을 찾는 말만 골라 상품�
                         "카테고리 인기 검색어는 시장 전체의 흐름이라 상품명에 그대로 넣지 않습니다.") if pc.rank_state_said(pc.keyword_fit.nospace(t))]
 ok(_said16 == [], "쉬운 말(12/16): 시장 장표 새 규칙 문장은 순위 얘기로 잡히지 않는다: %s" % _said16)
 
+
+# ⑰ 2026-12-17 대표 「고치자」 — 제안서 규칙 문장의 어려운 말(「공략 → 연관 → 대형」 · 「분석 키워드」 · 「1페이지 점령」 · 「퍼널」 · 「전환 임계점」).
+#   ① 규칙 문장에 그 말이 없다 ② 순위 미확인 때 잠기는 칸(rank_locked)이 바뀌기 전과 같다 ③ AI 문장에 있으면 그 칸은 규칙 문장을 쓴다.
+import importlib.util as _ilu  # noqa: E402
+_old17_path = os.environ.get("PROPOSAL_COPY_BEFORE_PLAIN")
+_cases17 = {"표본": f, "순위 미노출(경쟁 상품 받음)": fm, "순위 미확인 · 공략 키워드 없음": _f16,
+            "순위 미확인 · 상품명 모름": _facts8("unknown", False), "순위 7위": pf.build(with_market(7))}
+for _n17, _x17 in _cases17.items():
+    _c17 = pc.template(_x17)
+    _hit17 = sorted({k for k, v in _c17.items() if isinstance(v, str) and any(w in v for w in pc._PLAIN_BANNED)})
+    ok(_hit17 == [], "쉬운 말(12/17) [%s]: 규칙 문장에 어려운 말 없음: %s" % (_n17, _hit17))
+_e17 = pc.template(f)["expand.killer"]
+ok("공략 키워드에서 연관 키워드로" in _e17 and "이번에 살펴본 키워드" in _e17 and "→" not in _e17, "쉬운 말(12/17): 키워드 확장 강조 글: %s" % _e17[:80])
+if _old17_path:
+    # 바꾸기 전 판(배포된 main)의 규칙 문장으로 잠기는 칸을 견준다 — 경로를 받았을 때만(PR 검사에서는 건너뜀).
+    _sp17 = _ilu.spec_from_file_location("proposal_copy_before_plain", _old17_path)
+    _old17 = _ilu.module_from_spec(_sp17)
+    _sp17.loader.exec_module(_old17)
+    for _n17, _x17 in _cases17.items():
+        _was, _now = pc.rank_locked(_old17.template(_x17)), pc.rank_locked(pc.template(_x17))
+        ok(_was == _now, "쉬운 말(12/17) [%s]: 순위 미확인 때 잠기는 칸이 전과 같다 (전 %s · 지금 %s)" % (_n17, sorted(_was), sorted(_now)))
+# 순위를 잰 분석이어야 AI 문장을 받는다(순위 미확인은 기본이 규칙 문장만) — 받은 칸이 있는지도 함께 본다.
+_g17 = pc.generate(_cases17["순위 7위"], client=_FakeClient(_json.dumps({"expand.killer": "공략 → 연관 → 대형 순서로 넓힙니다.",
+                   "targets.killer": "경쟁이 덜한 키워드부터 1페이지를 점령합니다.", "persona.killer": "주로 주말 저녁에 휴대폰으로 찾는 손님입니다."}, ensure_ascii=False)))
+ok("persona.killer" in _g17["source"]["ai"] and "expand.killer" not in _g17["source"]["ai"] and "targets.killer" not in _g17["source"]["ai"]
+   and "→" not in _g17["copy"]["expand.killer"] and "점령" not in _g17["copy"]["targets.killer"],
+   "쉬운 말(12/17): 화살표 · 「점령」이 든 AI 문장은 버리고 규칙 문장(다른 칸 AI 문장은 받음): %s · %s" % (_g17["source"]["ai"], _g17.get("aiProblems")))
+ok("14) 광고주가 바로 읽는 쉬운 말로 쓴다" in pc.prompt(f, pc.template(f)), "쉬운 말(12/17): AI 요청문에 쉬운 말 규칙(14)")
+
 print(f"proposal_v3: {passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)
