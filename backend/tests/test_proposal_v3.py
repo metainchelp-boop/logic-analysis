@@ -1435,6 +1435,23 @@ ok("persona.killer" in _g17["source"]["ai"] and "expand.killer" not in _g17["sou
    and "→" not in _g17["copy"]["expand.killer"] and "점령" not in _g17["copy"]["targets.killer"],
    "쉬운 말(12/17): 화살표 · 「점령」이 든 AI 문장은 버리고 규칙 문장(다른 칸 AI 문장은 받음): %s · %s" % (_g17["source"]["ai"], _g17.get("aiProblems")))
 ok("14) 광고주가 바로 읽는 쉬운 말로 쓴다" in pc.prompt(f, pc.template(f)), "쉬운 말(12/17): AI 요청문에 쉬운 말 규칙(14)")
+# 이탈 단계 강조 글 — 순위를 잰 분석의 첫 문장은 「먼저 보완할 곳」(점수로 고른 단계라 「가장 많이 빠져나간다」고 말하지 않는다).
+_fk17 = pc.template(_cases17["순위 7위"])["funnel.killer"]
+ok("상품을 찾고 다시 사기까지의 과정에서 먼저 보완할 곳은 「" in _fk17 and "빠져나가" not in _fk17,
+   "쉬운 말(12/17): 이탈 단계 강조 글 첫 문장: %s" % _fk17[:70])
+# 문장 판본 — enrich 는 성공 · 실패 두 길 모두 copyMeta.wording = 3 을 남긴다(전산 화면이 이 값으로 장표 글자를 고른다).
+_e17ok = pv.enrich(bundle(), api_key="")
+_gen17 = pc.generate
+try:
+    def _fail17(*a, **k):
+        raise RuntimeError("시험용 실패")
+    pc.generate = _fail17
+    _e17ng = pv.enrich(bundle(), api_key="")
+finally:
+    pc.generate = _gen17
+ok(pv.COPY_WORDING == 3 and _e17ok["copyMeta"].get("wording") == 3 and _e17ng["copyMeta"].get("wording") == 3
+   and _e17ng["copyMeta"]["aiProblems"] == ["generate-failed"],
+   "쉬운 말(12/17): 문장 판본 3 — 성공 %r · 실패 %r" % (_e17ok["copyMeta"].get("wording"), _e17ng["copyMeta"]))
 
 print(f"proposal_v3: {passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

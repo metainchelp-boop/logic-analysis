@@ -363,7 +363,7 @@ def template(f):
 
     # 퍼널
     weakest = fl.get("weakest")
-    fk = f"{store}에서 손님이 사기까지 거치는 단계 가운데 가장 많이 빠져나가는 곳은 「{weakest}」 단계입니다. "
+    fk = f"{store}에서 상품을 찾고 다시 사기까지의 과정에서 먼저 보완할 곳은 「{weakest}」 단계입니다. "
     if not weakest:
         # 순위를 못 쟀고 확인된 단계에는 약점이 없다 — 「어디가 가장 약하다」고 말하지 않는다.
         known = " · ".join(x for x in (trust_txt if rv.get("count") else "", detail_txt) if x)
