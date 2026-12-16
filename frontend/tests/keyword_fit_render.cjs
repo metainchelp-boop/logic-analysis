@@ -11,6 +11,7 @@ const FE = process.argv[2], RX = process.argv[3];
 function need(name) { try { return require(name); } catch (e) { return require(path.join(RX, 'node_modules', name)); } }
 let chromium; try { chromium = need('playwright').chromium; } catch (e) { chromium = need('playwright-core').chromium; }
 const results = [];
+let gateNext = { version: 3, date: '2026-11-21', hasTags: true };   // 가짜 서버가 돌려줄 판정 기준(날짜 · 태그 유무) — 아래에서 바꿔 본다
 function check(name, ok, extra) { results.push(!!ok); console.log((ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : '  ' + (extra || ''))); }
 const server = http.createServer((req, res) => {
   let p = decodeURIComponent(req.url.split('?')[0]); if (p === '/') p = '/index.bundle.html';
@@ -61,7 +62,7 @@ function props(tags, related) {
       const excluded = rows.filter(k => !tags.includes(k)).map(k => ({ keyword: k, total: 1000, reason: 'other_variety' }));
       return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ success: true, data: {
         passed, targets: passed.map(k => ({ keyword: k, total: 1000, comp: '중간' })), nameCandidates: passed.map(k => ({ keyword: k, total: 1000 })),
-        golden: [], excluded, excludedTotal: excluded.length + 100, reasons: { other_variety: '같은 종류의 다른 상품' }, gate: { version: 3, date: '2026-11-21', hasTags: true } } }) });
+        golden: [], excluded, excludedTotal: excluded.length + 100, reasons: { other_variety: '같은 종류의 다른 상품' }, gate: gateNext } }) });
     }
     if (u.includes('/api/')) return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ success: false }) });
     if (u.startsWith('http://127.0.0.1:' + port)) return route.continue();
@@ -121,6 +122,12 @@ function props(tags, related) {
   await p2.close();
   check('전달본(내보내기)에 뺀 키워드 칸이 없다', !/뺀 키워드 \d/.test(exp) && !exp.includes('영업 담당만 봅니다') && !exp.includes('뺀 이유') && !exp.includes('같은 종류의 다른 상품'), exp.slice(0, 120));
   check('전달본에 상품명 후보(밀크초콜릿)는 있다', exp.includes('밀크초콜릿'));
+  // 날짜가 없고 판매자 태그도 없는 자료 — 「기준 날짜 .」 같은 빈 자리 없이, 태그가 없다는 사실만 적는다(독립 확인 1차 D).
+  gateNext = { version: 3, hasTags: false };
+  await mount(props(['카카오닙스'], ['말차초콜릿', '밀크초콜릿', '카카오닙스'])); await page.waitForTimeout(1600);
+  const noGate = await page.evaluate(() => { document.querySelectorAll('#harness details').forEach(d => { d.open = true; }); return document.getElementById('harness').innerText; });
+  check('직원 화면 — 날짜 없음 · 태그 없음: 기준 날짜 줄 없이 「판매자 태그 정보가 없어 …」', noGate.includes('제안서에서 뺍니다. 판매자 태그 정보가 없어 상품명과 카테고리만 보고 가려냈습니다') && !noGate.includes('기준 날짜') && !/읽지 못해/.test(noGate),
+    (noGate.match(/제안서에서 뺍니다[^\n]{0,60}/) || [''])[0]);
   check('페이지 오류 0', errs.length === 0, errs.join(' | ').slice(0, 300));
   await page.close(); if (!cdp) await browser.close(); server.close();
   const failed = results.filter(r => !r).length;

@@ -1388,5 +1388,24 @@ ok(_where10(_src9, "is_info_keyword(") == ["group_keywords", "pick_targets"] and
    "K1(구조): 정보 탐색어를 묻는 자리(판정기 · 재료 · 직원 화면 응답의 「상품명에 넣을 후보」)는 모두 메인 키워드를 함께 준다 — 한 자리라도 빼면 같은 후보가 자리에 따라 갈린다: %s"
    % _where10(_src9, "is_info_keyword("))
 
+# ── 2026-12-16 쉬운 말 · 독립 확인 1차 C — 공략 키워드가 없을 때의 규칙 문장(targets.killer)이 순위 얘기로 잡혀 칸이 잠겼다
+#    (「검색만 많은」 — 「검색」 뒤에 「량 · 어 · 광고 …」가 아니면 순위 얘기로 본다). 바꾸기 전처럼 잠기지 않고, 걸러 쓰기에서 AI 문장을 받는다.
+import copy as _copy16
+_f16 = _copy16.deepcopy(f)
+_f16["version"] = 3
+_f16["rank"] = {"status": "미확인", "rank": None, "page": None, "searched": None, "reason": "no_market_data"}
+_f16.setdefault("keywords", {})["targets"] = []
+_c16 = pc.template(_f16)
+ok(pc.is_rank_unknown(_f16) and "targets.killer" not in pc.rank_locked(_c16) and "검색량을 확인한 것이 없었습니다" in _c16["targets.killer"],
+   "쉬운 말(12/16): 순위 미확인 · 공략 키워드 0개 — 공략 키워드 칸 규칙 문장은 순위 얘기가 아니다(잠기지 않음): %s" % _c16["targets.killer"][:60])
+ok(not [k for k, v in _c16.items() if isinstance(v, str) and k not in pc.rank_locked(_c16) and pc.rank_state_said(pc.keyword_fit.nospace(v), quote=k.startswith("voc.hook"))],
+   "쉬운 말(12/16): 공략 키워드 0개일 때도 열린 칸의 규칙 문장은 스스로 검사를 통과한다")
+_g16 = pc.generate(_f16, client=_FakeClient(_json.dumps({"targets.killer": "상품의 특징을 알기 쉽게 설명합니다."}, ensure_ascii=False)))
+ok("targets.killer" in _g16["source"]["ai"] and _g16["copy"]["targets.killer"] == "상품의 특징을 알기 쉽게 설명합니다.",
+   "쉬운 말(12/16): 걸러 쓰기(filter)에서 공략 키워드 칸 AI 문장을 받는다: %s" % _g16["source"]["ai"])
+_said16 = [t for t in ("그 가운데 이 상품을 찾는 말만 골라 상품명과 광고에 넣어, 찾는 손님을 데려옵니다.",
+                        "카테고리 인기 검색어는 시장 전체의 흐름이라 상품명에 그대로 넣지 않습니다.") if pc.rank_state_said(pc.keyword_fit.nospace(t))]
+ok(_said16 == [], "쉬운 말(12/16): 시장 장표 새 규칙 문장은 순위 얘기로 잡히지 않는다: %s" % _said16)
+
 print(f"proposal_v3: {passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

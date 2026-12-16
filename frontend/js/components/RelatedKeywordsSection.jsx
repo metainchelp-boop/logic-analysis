@@ -187,7 +187,7 @@ window.RelatedKeywordsSection = function RelatedKeywordsSection({ data, keyword,
                             🚫 뺀 키워드 {excludedTotal}개{excludedTotal > excludedList.length ? ' (검색이 많은 ' + excludedList.length + '개만 보입니다)' : ''} — 영업 담당만 봅니다(광고주 보고서·제안서에는 나가지 않습니다)
                         </summary>
                         <div style={{ fontSize: 11.5, color: '#64748b', margin: '8px 0 6px' }}>
-                            검색량이 커도 이 상품을 찾는 말이 아니면 공략 키워드·상품명 후보·제안서에서 뺍니다. 기준 날짜 {String((fit.gate && fit.gate.date) || '-').replace(/-/g, '.')}{fit.gate && fit.gate.hasTags === false ? ' · 판매자 태그를 읽지 못해 상품명과 카테고리만 보고 가려냈습니다' : ''}
+                            검색량이 커도 이 상품을 찾는 말이 아니면 공략 키워드·상품명 후보·제안서에서 뺍니다.{[fit.gate && fit.gate.date ? '기준 날짜 ' + String(fit.gate.date).replace(/-/g, '.') : '', fit.gate && fit.gate.hasTags === false ? '판매자 태그 정보가 없어 상품명과 카테고리만 보고 가려냈습니다' : ''].filter(Boolean).map(function(t, i) { return (i ? ' · ' : ' ') + t; }).join('')}
                         </div>
                         <table className="rt-table" style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5 }}>
                             <thead><tr><th style={{ textAlign: 'left' }}>키워드</th><th style={{ textAlign: 'right' }}>월간 검색량</th><th style={{ textAlign: 'left' }}>뺀 이유</th></tr></thead>
