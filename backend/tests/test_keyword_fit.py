@@ -172,6 +172,10 @@ ok(p and p[0].get("infoIntent") and not x, "정보 탐색어 = 통과 + infoInte
 ok(not any(r["keyword"] == "파베초콜릿" for r in p + x), "메인 키워드 자신은 어느 쪽에도 없음")
 ok(set(kf.REASONS) == {"modifier_only", "no_core", "low_overlap", "noise", "season_passed", "competitor_brand",
                        "other_form", "other_variety", "info_intent"}, "사유 코드 9개(판본 2: other_variety 가산)")
+# 영업 담당 화면 「뺀 이유」 칸에 그대로 보이는 말 — 문법 용어 · 개발 말투를 쓰지 않는다(2026-12-16 쉬운 말 · 「알아보는 말」은 개발 이력 글과 같은 말)
+_HARD = ("수식어", "명사", "타사", "정보 탐색어", "무관한", "부족", "판정")
+ok(not [v for v in kf.REASONS.values() if any(h in v for h in _HARD)] and kf.REASONS["info_intent"].startswith("알아보는 말"),
+   "뺀 이유 이름표는 쉬운 말: %s" % [v for v in kf.REASONS.values() if any(h in v for h in _HARD)])
 
 # 같은 종류의 다른 상품(판본 2) — 짧은 핵심 명사만 공유하고 붙은 말이 상품 쪽에 없으면 탈락
 ok(g.reason("화이트초콜릿") == "other_variety", "화이트초콜릿 = 같은 종류의 다른 상품")
