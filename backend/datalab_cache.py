@@ -40,12 +40,16 @@ TTL_SECONDS = 24 * 3600          # 재사용 기간 — 하루 (종전 메모리
 KEEP_SECONDS = 7 * 24 * 3600     # 이보다 오래된 줄은 지운다(표가 한없이 커지지 않게)
 PRUNE_EVERY = 3600               # 지우기는 한 일꾼당 한 시간에 한 번만
 QUOTA_KEY = "__quota_block_until__"
+# 검색어트렌드가 쇼핑인사이트와 **다른 앱 키**를 쓰면 일일 한도도 따로다(2026-12-16).
+# 그때는 이 열쇠에 따로 적어, 쇼핑인사이트 한도가 다 차도 트렌드는 멈추지 않게 한다.
+SEARCH_QUOTA_KEY = "__quota_block_until_search__"
 QUOTA_READ_EVERY = 30            # 한도 표시는 30초에 한 번만 DB 에서 다시 읽는다
 READ_TIMEOUT = 5.0
 WRITE_TIMEOUT = 5.0
 
 _last_prune = [0.0]
 _quota_seen = {"at": 0.0, "until": 0.0}
+_search_quota_seen = {"at": 0.0, "until": 0.0}
 
 
 def _path():
@@ -120,8 +124,8 @@ def put(key: str, value, now: float = None) -> bool:
                      (key, payload, float(now)))
         if now - _last_prune[0] >= PRUNE_EVERY:
             _last_prune[0] = now
-            conn.execute("DELETE FROM datalab_cache WHERE saved_at < ? AND k != ?",
-                         (float(now) - KEEP_SECONDS, QUOTA_KEY))
+            conn.execute("DELETE FROM datalab_cache WHERE saved_at < ? AND k NOT IN (?, ?)",
+                         (float(now) - KEEP_SECONDS, QUOTA_KEY, SEARCH_QUOTA_KEY))
         conn.commit()
         return True
     except Exception as e:
@@ -135,23 +139,41 @@ def put(key: str, value, now: float = None) -> bool:
                 pass
 
 
+def _mark_until(key: str, seen: dict, until_epoch: float) -> None:
+    seen["until"] = max(seen["until"], float(until_epoch))
+    seen["at"] = time.time()
+    put(key, {"until": float(until_epoch)})
+
+
+def _blocked_until(key: str, seen: dict, now: float = None) -> float:
+    now = time.time() if now is None else now
+    if now - seen["at"] < QUOTA_READ_EVERY:
+        return seen["until"]
+    seen["at"] = now
+    v = get(key, ttl=KEEP_SECONDS, now=now)
+    try:
+        if isinstance(v, dict) and v.get("until"):
+            seen["until"] = max(seen["until"], float(v["until"]))
+    except Exception:
+        pass
+    return seen["until"]
+
+
 def mark_quota_until(until_epoch: float) -> None:
     """한도 소진 — 이 시각까지 모든 일꾼이 호출을 멈춘다."""
-    _quota_seen["until"] = max(_quota_seen["until"], float(until_epoch))
-    _quota_seen["at"] = time.time()
-    put(QUOTA_KEY, {"until": float(until_epoch)})
+    _mark_until(QUOTA_KEY, _quota_seen, until_epoch)
 
 
 def quota_blocked_until(now: float = None) -> float:
     """다른 일꾼이 남긴 한도 소진 표시까지 포함한 차단 시각(epoch). 읽기 실패면 알고 있던 값."""
-    now = time.time() if now is None else now
-    if now - _quota_seen["at"] < QUOTA_READ_EVERY:
-        return _quota_seen["until"]
-    _quota_seen["at"] = now
-    v = get(QUOTA_KEY, ttl=KEEP_SECONDS, now=now)
-    try:
-        if isinstance(v, dict) and v.get("until"):
-            _quota_seen["until"] = max(_quota_seen["until"], float(v["until"]))
-    except Exception:
-        pass
-    return _quota_seen["until"]
+    return _blocked_until(QUOTA_KEY, _quota_seen, now)
+
+
+def mark_search_quota_until(until_epoch: float) -> None:
+    """검색어트렌드 전용 키의 한도 소진 — 쇼핑인사이트 표시와 따로 둔다."""
+    _mark_until(SEARCH_QUOTA_KEY, _search_quota_seen, until_epoch)
+
+
+def search_quota_blocked_until(now: float = None) -> float:
+    """검색어트렌드 전용 키의 차단 시각(epoch). 쇼핑인사이트 표시는 보지 않는다."""
+    return _blocked_until(SEARCH_QUOTA_KEY, _search_quota_seen, now)

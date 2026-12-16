@@ -316,6 +316,24 @@ def _mark_quota_exhausted():
     logger.warning(f"데이터랩 일일 한도 소진(010) — {reset_at}까지 호출 중단·안내 문구 전환")
 
 
+def _is_daily_quota_429(resp) -> bool:
+    """429 가운데 일일 한도 소진(errorCode 010)인가 — 초당 제한(일시 429)과 가른다.
+
+    본문 JSON 에 맨 위 errorCode 가 있으면 **그 값만으로** 정한다(공백·순서 무관 · 012 같은 초당 제한은
+    문구에 「쿼리 한도」가 있어도 일일 소진이 아니다 · 2026-12-16 독립 확인 지적 두 건).
+    본문을 JSON 으로 읽지 못했거나 맨 위 errorCode 가 없을 때만 종전 문구 판별로 본다."""
+    if getattr(resp, "status_code", None) != 429:
+        return False
+    try:
+        data = resp.json()
+    except Exception:
+        data = None
+    if isinstance(data, dict) and data.get("errorCode") is not None:
+        return str(data.get("errorCode")).strip() == "010"
+    text = getattr(resp, "text", "") or ""
+    return '"errorCode":"010"' in text or "Query limit exceeded" in text or "쿼리 한도" in text
+
+
 def _datalab_post(endpoint: str, body: dict) -> dict:
     """데이터랩 API POST 호출 (공통) — 429(호출초과)/일시오류 시 백오프 재시도.
     제안서 enrich는 짧은 시간에 성별·연령·트렌드 등 여러 호출을 몰아치므로
@@ -330,7 +348,7 @@ def _datalab_post(endpoint: str, body: dict) -> dict:
             resp = requests.post(url, json=body, headers=_datalab_headers(), timeout=10)
             if resp.status_code == 200:
                 return resp.json()
-            if resp.status_code == 429 and ('"errorCode":"010"' in resp.text or "Query limit exceeded" in resp.text or "쿼리 한도" in resp.text):
+            if _is_daily_quota_429(resp):
                 _mark_quota_exhausted()
                 return {}
             if resp.status_code == 429 and attempt < 3:
@@ -930,8 +948,11 @@ def analyze_datalab(keyword: str, category1: str = "", related_keywords: list = 
 # ⚠️ 위 지표들이 쓰는 `DATALAB_BASE` 는 **쇼핑인사이트**라 요청에 쇼핑 카테고리 코드가
 #    반드시 들어간다 → 카페·미용·병원 같은 오프라인 업종에는 쓸 수 없다(코드 자체가 없음).
 #    통합검색어 트렌드는 **키워드만으로** 조회되므로 플레이스에 그대로 적용된다.
-#    같은 계정·같은 일일 한도(1,000회)를 공유하므로 소진 가드(`datalab_quota_exhausted`)를
-#    그대로 재사용하고, 실패·소진 시에는 전부 {} 를 돌려 화면이 그 카드만 생략하게 한다.
+#    같은 앱 키를 쓰면 일일 한도(1,000회)도 같으므로 소진 가드(`datalab_quota_exhausted`)를
+#    그대로 쓴다. **전용 키(DATALAB_SEARCH_CLIENT_ID)를 쓰면 한도가 따로**라 트렌드만의
+#    소진 표시(`search_quota_exhausted`)를 쓴다(2026-12-16 · 쇼핑인사이트 1000/1000 인데
+#    트렌드 전용 키는 200 이던 날, 함께 쓰던 표시 때문에 제안서 추이가 하루 종일 비었다).
+#    실패·소진 시에는 전부 {} 를 돌려 화면이 그 카드만 생략하게 한다.
 #
 # 호출 예산(키워드 1개당, 캐시 미적중 시): 추이 1 + 요일 1 + 성별 2 + 연령 4 = **8회**.
 # 캐시(24시간 · 일꾼 공용 — 2026-09-23 · 종전 1시간)에 걸리면 0회. 소진 상태면 첫 호출에서 즉시 빠져나온다.
@@ -966,9 +987,49 @@ def datalab_search_uses_separate_key() -> bool:
     return bool(os.getenv("DATALAB_SEARCH_CLIENT_ID", "").strip())
 
 
+_search_quota_block_until = [0.0]  # 전용 키의 일일 한도 소진 시 자정(KST)까지 — epoch
+
+
+def _search_has_own_quota() -> bool:
+    """트렌드가 쇼핑인사이트와 다른 앱(=다른 일일 한도)으로 부르는가. 한도는 앱 ID 마다 센다."""
+    return bool(DATALAB_SEARCH_CLIENT_ID) and DATALAB_SEARCH_CLIENT_ID != NAVER_CLIENT_ID
+
+
+def search_quota_exhausted() -> bool:
+    """트렌드를 지금 부르면 안 되는가(자정 리셋 전까지 True).
+
+    같은 앱 키면 쇼핑인사이트와 같은 표시를 보고, 전용 키면 트렌드만의 표시를 본다."""
+    if not _search_has_own_quota():
+        return datalab_quota_exhausted()
+    now = time.time()
+    if now < _search_quota_block_until[0]:
+        return True
+    if _shared is not None:
+        try:
+            return now < _shared.search_quota_blocked_until(now)
+        except Exception:
+            return False
+    return False
+
+
+def _mark_search_quota_exhausted():
+    if not _search_has_own_quota():
+        _mark_quota_exhausted()
+        return
+    now = datetime.now()  # 컨테이너 TZ=Asia/Seoul
+    reset_at = (now + timedelta(days=1)).replace(hour=0, minute=0, second=30, microsecond=0)
+    _search_quota_block_until[0] = reset_at.timestamp()
+    if _shared is not None:
+        try:
+            _shared.mark_search_quota_until(reset_at.timestamp())
+        except Exception:
+            pass
+    logger.warning(f"데이터랩 검색어트렌드(전용 키) 일일 한도 소진(010) — {reset_at}까지 트렌드 호출 중단")
+
+
 def _datalab_search_post(body: dict) -> dict:
-    """통합검색어 트렌드 POST — 쇼핑인사이트와 동일한 한도 가드·백오프를 공유한다."""
-    if datalab_quota_exhausted() or _search_scope_denied[0]:
+    """통합검색어 트렌드 POST — 백오프는 쇼핑인사이트와 같고, 한도 표시는 키가 다르면 따로 본다."""
+    if search_quota_exhausted() or _search_scope_denied[0]:
         return {}
     for attempt in range(3):
         try:
@@ -986,10 +1047,8 @@ def _datalab_search_post(body: dict) -> dict:
                         "DATALAB_SEARCH_CLIENT_ID / DATALAB_SEARCH_CLIENT_SECRET 로 넣고 재기동해야 켜집니다. "
                         f"(응답: {resp.text[:120]})")
                 return {}
-            if resp.status_code == 429 and ('"errorCode":"010"' in resp.text
-                                            or "Query limit exceeded" in resp.text
-                                            or "쿼리 한도" in resp.text):
-                _mark_quota_exhausted()
+            if _is_daily_quota_429(resp):
+                _mark_search_quota_exhausted()
                 return {}
             if resp.status_code == 429 and attempt < 2:
                 time.sleep(0.8 * (attempt + 1))
@@ -1253,7 +1312,7 @@ def get_search_trend(keyword: str) -> dict:
         return {}
     if not kw or not DATALAB_SEARCH_CLIENT_ID or not DATALAB_SEARCH_CLIENT_SECRET:
         return {}
-    if datalab_quota_exhausted():
+    if search_quota_exhausted():
         return {}
 
     ck = f"placetrend|{kw}"
