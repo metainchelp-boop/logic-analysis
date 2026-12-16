@@ -221,5 +221,65 @@ finally:
     datalab.DATALAB_SEARCH_CLIENT_ID = _orig_trend_id
     clear_all_marks()
 
+print("== ⑧ 일일 한도(010)는 본문 JSON 의 errorCode 로 가른다 (2026-12-16 독립 확인 지적) ==")
+import json as _json  # noqa: E402
+
+
+class _JResp:
+    """본문 글자를 그대로 json.loads 하는 응답(네이버가 공백을 넣어 보내는 경우까지)."""
+
+    def __init__(self, code, text):
+        self.status_code, self.text = code, text
+
+    def json(self):
+        return _json.loads(self.text)
+
+
+SPACED_010 = '{"errorCode": "010", "errorMessage": "일일 요청 한도를 초과했습니다."}'
+_real_sleep2 = datalab.time.sleep
+calls = []
+try:
+    datalab.time.sleep = lambda s: None
+    datalab.DATALAB_SEARCH_CLIENT_ID = "separate-trend-id"
+
+    clear_all_marks()
+    datalab.requests.post = lambda url, **kw: (calls.append(url), _JResp(429, SPACED_010))[1]
+    datalab._datalab_search_post({"x": 1})
+    ok("트렌드: 공백 있는 010 은 한 번만 묻고 멈춘다", len(calls) == 1, str(len(calls)))
+    ok("트렌드: 그 뒤로 트렌드 표시가 선다", datalab.search_quota_exhausted())
+    calls.clear()
+    datalab._datalab_search_post({"x": 1})
+    ok("트렌드: 다음 조회는 네이버를 부르지 않는다", calls == [], str(len(calls)))
+
+    clear_all_marks(); calls.clear()
+    datalab.requests.post = lambda url, **kw: (calls.append(url), _JResp(429, '{"errorCode": "012", "errorMessage": "rate"}'))[1]
+    datalab._datalab_search_post({"x": 1})
+    ok("트렌드: 일시 429(010 아님)는 표시 없이 다시 묻는다(3번)", len(calls) == 3 and not datalab.search_quota_exhausted(),
+       str(len(calls)))
+
+    clear_all_marks(); calls.clear()
+    datalab.requests.post = lambda url, **kw: (calls.append(url), _JResp(429, SPACED_010))[1]
+    datalab._datalab_post("categories", {"x": 1})
+    ok("쇼핑인사이트: 공백 있는 010 도 한 번만 묻고 멈춘다", len(calls) == 1 and datalab.datalab_quota_exhausted(),
+       str(len(calls)))
+
+    clear_all_marks(); calls.clear()
+    datalab.requests.post = lambda url, **kw: (calls.append(url), _JResp(429, "Query limit exceeded. (not json)"))[1]
+    datalab._datalab_search_post({"x": 1})
+    ok("본문이 JSON 이 아니어도 종전 문구로 가른다", len(calls) == 1 and datalab.search_quota_exhausted(), str(len(calls)))
+
+    clear_all_marks(); calls.clear()
+    datalab.requests.post = lambda url, **kw: (calls.append(url), _JResp(
+        429, '{"errorMessage":"{count/quota=1000/1000} : Query limit exceeded. (쿼리 한도를 초과했습니다.)","errorCode":"010"}'))[1]
+    datalab._datalab_search_post({"x": 1})
+    ok("12/16 운영 응답 그대로도 한 번에 멈춘다", len(calls) == 1 and datalab.search_quota_exhausted(), str(len(calls)))
+except Exception as e:
+    ok("⑧ 시험이 예외 없이 돈다", False, repr(e))
+finally:
+    datalab.time.sleep = _real_sleep2
+    datalab.requests.post = _real_post
+    datalab.DATALAB_SEARCH_CLIENT_ID = _orig_trend_id
+    clear_all_marks()
+
 print(f"\n결과: {passed} 통과 · {failed} 실패")
 sys.exit(1 if failed else 0)

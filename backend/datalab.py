@@ -316,6 +316,23 @@ def _mark_quota_exhausted():
     logger.warning(f"데이터랩 일일 한도 소진(010) — {reset_at}까지 호출 중단·안내 문구 전환")
 
 
+def _is_daily_quota_429(resp) -> bool:
+    """429 가운데 일일 한도 소진(errorCode 010)인가 — 초당 제한(일시 429)과 가른다.
+
+    본문 JSON 의 errorCode 를 먼저 본다(공백·순서가 달라도 같은 판정 · 2026-12-16 독립 확인 지적).
+    본문이 JSON 이 아니면 종전 문구 판별로 본다."""
+    if getattr(resp, "status_code", None) != 429:
+        return False
+    try:
+        data = resp.json()
+        if isinstance(data, dict) and str(data.get("errorCode", "")).strip() == "010":
+            return True
+    except Exception:
+        pass
+    text = getattr(resp, "text", "") or ""
+    return '"errorCode":"010"' in text or "Query limit exceeded" in text or "쿼리 한도" in text
+
+
 def _datalab_post(endpoint: str, body: dict) -> dict:
     """데이터랩 API POST 호출 (공통) — 429(호출초과)/일시오류 시 백오프 재시도.
     제안서 enrich는 짧은 시간에 성별·연령·트렌드 등 여러 호출을 몰아치므로
@@ -330,7 +347,7 @@ def _datalab_post(endpoint: str, body: dict) -> dict:
             resp = requests.post(url, json=body, headers=_datalab_headers(), timeout=10)
             if resp.status_code == 200:
                 return resp.json()
-            if resp.status_code == 429 and ('"errorCode":"010"' in resp.text or "Query limit exceeded" in resp.text or "쿼리 한도" in resp.text):
+            if _is_daily_quota_429(resp):
                 _mark_quota_exhausted()
                 return {}
             if resp.status_code == 429 and attempt < 3:
@@ -1029,9 +1046,7 @@ def _datalab_search_post(body: dict) -> dict:
                         "DATALAB_SEARCH_CLIENT_ID / DATALAB_SEARCH_CLIENT_SECRET 로 넣고 재기동해야 켜집니다. "
                         f"(응답: {resp.text[:120]})")
                 return {}
-            if resp.status_code == 429 and ('"errorCode":"010"' in resp.text
-                                            or "Query limit exceeded" in resp.text
-                                            or "쿼리 한도" in resp.text):
+            if _is_daily_quota_429(resp):
                 _mark_search_quota_exhausted()
                 return {}
             if resp.status_code == 429 and attempt < 2:
