@@ -106,7 +106,7 @@ window.RelatedKeywordsSection = function RelatedKeywordsSection({ data, keyword,
                 </div>
 
                 {displayList.length === 0 ? (
-                    <EmptyState icon="💎" text={tab === 'golden' ? (passedSet && goldenAll.length ? '이 상품에 맞는 황금 키워드가 없습니다 (아래 「뺀 키워드」에서 이유를 볼 수 있습니다)' : '황금 키워드가 없습니다 (검색량 100~5,000 + 경쟁 낮음 조건)') : '연관 키워드가 없습니다'} />
+                    <EmptyState icon="💎" text={tab === 'golden' ? (passedSet && goldenAll.length ? <span>이 상품에 맞는 황금 키워드가 없습니다<span className="no-export"> (아래 「뺀 키워드」에서 이유를 볼 수 있습니다)</span></span> : '황금 키워드가 없습니다 (검색량 100~5,000 + 경쟁 낮음 조건)') : '연관 키워드가 없습니다'} />
                 ) : (
                     <div className="card" style={{ padding: 0, overflow: 'hidden', borderRadius: 16 }}>
                       <div style={{ maxHeight: 540, overflowY: 'auto' }}>
