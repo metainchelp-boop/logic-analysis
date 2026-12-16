@@ -408,3 +408,14 @@ nginx 되돌림(설정 파일 복원)은 DB 와 무관하게 끝난다. 자체 p
   컨테이너가 다시 만들어지지 않아 바뀐 환경이 반영되지 않는다. 같은 커밋은 `ALREADY_RUNNING` 으로 거절되므로 문서만 바뀐 커밋이라도
   새 커밋을 올린다 — 이때 격리된 check-config 가 바뀐 환경으로 전제(`sync` · `links` · `inventory`)를 먼저 확인한다.
   매달 3일 지난달 재수집 동안에는 배포 · 재기동을 피한다.
+
+### 9.3 새 선택 스위치 `product_spend`(상품별 하루 광고비 송신)
+
+- 제품 `naver_runtime/config.py` 의 `product_spend`(`NAVER_ENGINE_PRODUCT_SPEND_ENABLED`)도 **선택 스위치**다(`OFF_SWITCHES`) —
+  제품 ADD-PRODUCT-MARKET-1(광고센터 #51) 부터 check-config 가 이 이름을 낸다. 이 이름이 허용 목록에 없으면 그 판의 `deploy` 는
+  `CHECK_CONFIG` 로 시작 전에 거부된다. 비교 문자열(유효 스위치 10개)에는 넣지 않는다.
+- 전제는 `monthly`(제품이 `monthly` 없이 켜면 check-config 가 설정 오류로 거절한다). 저장 판 번호는 23 그대로이고, 켠 채 쓰기 저장소를
+  열 때만 덧붙임 표 넷을 만든다 — 그래서 `monthly` 와 같은 규칙이다: 일반 `deploy` 는 runtime.env 값 그대로(꺼짐 · 켜짐 모두),
+  이관 모드(`migrate-*`)는 꺼져 있을 때만.
+- 켜는 법: `monthly` 와 같다. 꺼진 채 배포가 끝난 뒤 대표가 서버 runtime.env 에 `NAVER_ENGINE_PRODUCT_SPEND_ENABLED=true` 한 줄을 넣고
+  (이 장치의 범위 밖), **새 제품 커밋을 `deploy`** 한다(같은 커밋은 `ALREADY_RUNNING`).
