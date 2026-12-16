@@ -263,6 +263,23 @@ try:
     ok("쇼핑인사이트: 공백 있는 010 도 한 번만 묻고 멈춘다", len(calls) == 1 and datalab.datalab_quota_exhausted(),
        str(len(calls)))
 
+    # 맨 위 errorCode 가 012(초당 제한)면 문구에 「쿼리 한도」·「Query limit exceeded」가 있어도 일일 소진이 아니다.
+    RATE_012 = [
+        '{"errorCode":"012","errorMessage":"초당 쿼리 한도를 초과했습니다."}',
+        '{"errorCode":"012","errorMessage":"Query limit exceeded per second."}',
+        '{"errorCode":"012","errorMessage":"rate","detail":{"errorCode":"010"}}',
+    ]
+    for i, body in enumerate(RATE_012, 1):
+        clear_all_marks(); calls.clear()
+        datalab.requests.post = lambda url, _b=body, **kw: (calls.append(url), _JResp(429, _b))[1]
+        datalab._datalab_search_post({"x": 1})
+        ok(f"트렌드: 012 경계 {i} — 표시 없이 다시 묻는다(3번)",
+           len(calls) == 3 and not datalab.search_quota_exhausted(), str(len(calls)))
+        clear_all_marks(); calls.clear()
+        datalab._datalab_post("categories", {"x": 1})
+        ok(f"쇼핑인사이트: 012 경계 {i} — 표시 없이 다시 묻는다(4번)",
+           len(calls) == 4 and not datalab.datalab_quota_exhausted(), str(len(calls)))
+
     clear_all_marks(); calls.clear()
     datalab.requests.post = lambda url, **kw: (calls.append(url), _JResp(429, "Query limit exceeded. (not json)"))[1]
     datalab._datalab_search_post({"x": 1})

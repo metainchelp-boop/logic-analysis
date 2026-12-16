@@ -319,16 +319,17 @@ def _mark_quota_exhausted():
 def _is_daily_quota_429(resp) -> bool:
     """429 가운데 일일 한도 소진(errorCode 010)인가 — 초당 제한(일시 429)과 가른다.
 
-    본문 JSON 의 errorCode 를 먼저 본다(공백·순서가 달라도 같은 판정 · 2026-12-16 독립 확인 지적).
-    본문이 JSON 이 아니면 종전 문구 판별로 본다."""
+    본문 JSON 에 맨 위 errorCode 가 있으면 **그 값만으로** 정한다(공백·순서 무관 · 012 같은 초당 제한은
+    문구에 「쿼리 한도」가 있어도 일일 소진이 아니다 · 2026-12-16 독립 확인 지적 두 건).
+    본문을 JSON 으로 읽지 못했거나 맨 위 errorCode 가 없을 때만 종전 문구 판별로 본다."""
     if getattr(resp, "status_code", None) != 429:
         return False
     try:
         data = resp.json()
-        if isinstance(data, dict) and str(data.get("errorCode", "")).strip() == "010":
-            return True
     except Exception:
-        pass
+        data = None
+    if isinstance(data, dict) and data.get("errorCode") is not None:
+        return str(data.get("errorCode")).strip() == "010"
     text = getattr(resp, "text", "") or ""
     return '"errorCode":"010"' in text or "Query limit exceeded" in text or "쿼리 한도" in text
 
