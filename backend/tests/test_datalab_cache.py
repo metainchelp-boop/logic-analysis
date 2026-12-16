@@ -154,5 +154,72 @@ except Exception as e:
 finally:
     os.environ["DB_PATH"] = os.path.join(TMP, "t.db")
 
+print("== ⑦ 트렌드 전용 키는 한도 표시를 따로 쓴다 (2026-12-16) ==")
+# 그날 운영: 쇼핑인사이트(기본 키) 1000/1000 · 트렌드(전용 키) 200 — 그런데 함께 쓰던 표시 때문에
+# 트렌드 호출이 아예 나가지 않아 제안서 4주·13개월 추이가 하루 종일 비었다.
+
+
+class _Resp:
+    def __init__(self, code, text="", body=None):
+        self.status_code, self.text, self._body = code, text, body if body is not None else {}
+
+    def json(self):
+        return self._body
+
+
+def fresh_search_worker():
+    fresh_worker()
+    datalab._search_quota_block_until[0] = 0.0
+    dc._search_quota_seen["at"] = 0.0
+    dc._search_quota_seen["until"] = 0.0
+
+
+def clear_all_marks():
+    dc.put(dc.QUOTA_KEY, {"until": time.time() - 5})
+    dc.put(dc.SEARCH_QUOTA_KEY, {"until": time.time() - 5})
+    fresh_search_worker()
+
+
+_real_post = datalab.requests.post
+_orig_trend_id = datalab.DATALAB_SEARCH_CLIENT_ID
+sent = []
+try:
+    datalab.DATALAB_SEARCH_CLIENT_ID = "separate-trend-id"
+    clear_all_marks()
+    datalab._mark_quota_exhausted()  # 쇼핑인사이트 1000/1000
+    datalab.requests.post = lambda url, **kw: (sent.append(url), _Resp(200, body={"results": []}))[1]
+    ok("전용 키: 쇼핑인사이트 한도가 차도 트렌드는 막히지 않는다", not datalab.search_quota_exhausted())
+    datalab._datalab_search_post({"x": 1})
+    ok("전용 키: 트렌드는 실제로 네이버를 부른다", sent == [datalab.DATALAB_SEARCH_URL], str(sent))
+    ok("전용 키: 쇼핑인사이트 표시는 그대로 남는다", datalab.datalab_quota_exhausted())
+
+    clear_all_marks()
+    datalab.requests.post = lambda url, **kw: _Resp(
+        429, '{"errorMessage":"{count/quota=1000/1000} : Query limit exceeded.","errorCode":"010"}')
+    datalab._datalab_search_post({"x": 1})
+    ok("전용 키 한도가 차면 트렌드만 멈춘다", datalab.search_quota_exhausted())
+    ok("그때 쇼핑인사이트는 멈추지 않는다", not datalab.datalab_quota_exhausted())
+    fresh_search_worker()  # 다른 일꾼 — 자기 메모리엔 표시가 없다
+    ok("다른 일꾼도 트렌드 표시를 보관함에서 읽는다", datalab.search_quota_exhausted())
+
+    datalab.DATALAB_SEARCH_CLIENT_ID = datalab.NAVER_CLIENT_ID  # 같은 키 = 같은 한도
+    clear_all_marks()
+    datalab._mark_quota_exhausted()
+    sent.clear()
+    datalab.requests.post = lambda url, **kw: (sent.append(url), _Resp(200))[1]
+    ok("같은 키: 쇼핑인사이트 한도가 차면 트렌드도 멈춘다(종전 그대로)", datalab.search_quota_exhausted())
+    datalab._datalab_search_post({"x": 1})
+    ok("같은 키: 그때는 네이버를 부르지 않는다", sent == [], str(sent))
+
+    clear_all_marks()
+    datalab._mark_search_quota_exhausted()
+    ok("같은 키: 트렌드 한도 초과는 공용 표시로 적는다", datalab.datalab_quota_exhausted())
+except Exception as e:
+    ok("⑦ 시험이 예외 없이 돈다", False, repr(e))
+finally:
+    datalab.requests.post = _real_post
+    datalab.DATALAB_SEARCH_CLIENT_ID = _orig_trend_id
+    clear_all_marks()
+
 print(f"\n결과: {passed} 통과 · {failed} 실패")
 sys.exit(1 if failed else 0)
