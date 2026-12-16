@@ -37,7 +37,6 @@ MAX_LOG = 512 * 1024 * 1024     # bytes streamed from docker logs (never held)
 MAX_LINE = 16384                # longer lines are counted as overlong and skipped
 MAX_RECENT = 10                 # newest status rows released per kind
 MAX_KEPT = 2000                 # status rows kept in memory (hourly lines — far below this)
-MAX_LOGGERS = 48
 LOG_SECONDS = 150
 HELPER_SECONDS = 180
 ERRORS = frozenset(('arguments_refused', 'uid_required', 'platform_refused', 'container_missing',
@@ -56,7 +55,8 @@ KINDS = frozenset(('StoreBusy', 'StoreError', 'StoreRefused', 'OperationalError'
     'DatabaseError', 'ProgrammingError', 'DataError', 'InterfaceError', 'InternalError', 'NotSupportedError',
     'TimeoutError', 'OSError', 'PermissionError', 'FileNotFoundError', 'RuntimeError', 'ValueError',
     'TypeError', 'KeyError', 'AttributeError', 'IndexError', 'MemoryError', 'ConnectionRefusedError',
-    'ConnectionResetError', 'BrokenPipeError', 'RemoteDisconnected', 'MonthlyTableMismatch',
+    'ConnectionResetError', 'BrokenPipeError', 'RemoteDisconnected', 'MonthlyTableMismatch', 'RunningTableMismatch',
+    'MonthlyCampaignLate',
     'MonthlySendError', 'MonthlyRejected', 'MonthlyInvalid', 'MonthlyWriteForbidden', 'CredentialsMissing',
     'unrecognized'))
 JOBS = frozenset(('product_source', 'market_source', 'learning_sources', 'org', 'stages', 'accounts', 'pairing',
@@ -95,7 +95,13 @@ RUNNING_SEND = re.compile(r'INFO naver_engine\.running_send 진행분 전송: �
     + r' · (\S{1,32})')
 MONTHLY_COPY = re.compile(r'INFO naver_engine\.monthly_send 월간 숫자 사본: 가망 [0-9]{1,12} · .{1,400}')
 MONTHLY_TOP = re.compile(r'INFO naver_engine\.monthly_send 월간 상위 캠페인 비움: 가망 [0-9]{1,12} · .{1,400}')
-LOGGER = re.compile(r'(DEBUG|INFO|WARNING|ERROR|CRITICAL) (naver_[a-z_]{1,24}(?:\.[a-z_]{1,32}){0,3})(?: |\Z)')
+LOGGER = re.compile(r'(DEBUG|INFO|WARNING|ERROR|CRITICAL) (\S{1,80})(?: |\Z)')
+# Exact logging.getLogger names of the pinned product. Any other name is folded into 'other' — never echoed.
+LOGGER_NAMES = frozenset(('naver_engine', 'naver_runtime', 'naver_runtime.scheduler', 'naver_engine.web',
+    'naver_engine.running_send', 'naver_engine.read', 'naver_engine.monthly_send', 'naver_engine.monthly_campaigns',
+    'naver_engine.erp_read', 'naver_engine.erp_alert', 'naver_engine.morning'))
+LOGGER_KEYS = frozenset('%s %s' % (level, name) for level in ('DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL')
+    for name in LOGGER_NAMES) | {'other'}
 STAMP = re.compile(r'([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,9}))?(Z|[+-][0-9]{2}:[0-9]{2})\Z')
 CONTAINER_ID = re.compile(r'[0-9a-f]{64}\Z')
 MONTHLY_KEYS = ('applied', 'pending', 'no_client', 'rejected', 'superseded', 'abandoned', 'invalid', 'waiting',
@@ -140,6 +146,17 @@ def timestamp(value):
         return datetime.fromisoformat(text + ('+00:00' if match[3] == 'Z' else match[3])).astimezone(timezone.utc).isoformat()
     except ValueError:
         raise Refused('log_shape_refused') from None
+
+
+def _switch_values(entries):
+    """Each entry is that one variable's whole ``NAME=value`` (Docker split it only to compare the name)."""
+    values = []
+    for entry in entries:
+        require(isinstance(entry, str), 'container_unexpected')
+        name, sep, value = entry.partition('=')
+        require(name == SWITCH and sep == '=', 'container_unexpected')
+        values.append(value)
+    return values
 
 
 def switch_word(values):
@@ -292,7 +309,7 @@ class Docker:
             '"started_at":{{json .State.StartedAt}},"restart_count":{{json .RestartCount}},'
             '"source":{{json (index .Config.Labels "metainc.naver.preview.source")}},'
             '"switch":[{{range $i, $e := .Config.Env}}{{$p := split $e "="}}'
-            '{{if eq (index $p 0) "' + SWITCH + '"}}{{json (index $p 1)}},{{end}}{{end}}null]}')
+            '{{if eq (index $p 0) "' + SWITCH + '"}}{{json $e}},{{end}}{{end}}null]}')
         value = decode(self.run('inspect', '--type', 'container', '--format', template, identifier))
         require(isinstance(value, dict) and set(value) == set(
             'id image running paused restarting started_at restart_count source switch'.split()), 'container_unexpected')
@@ -305,7 +322,7 @@ class Docker:
         timestamp(value['started_at'])
         return dict(id=value['id'], image=value['image'], started_at=value['started_at'],
             restart_count=value['restart_count'], source_matches=value['source'] == SOURCE,
-            monthly_switch=switch_word(value['switch'][:-1]))
+            monthly_switch=switch_word(_switch_values(value['switch'][:-1])))
 
     def logs(self, identifier, started_at, sink):
         out, err = Lines(sink), Lines(sink)
@@ -325,7 +342,7 @@ def _event(table, key, at):
 class Projection:
     """Fold log lines into fixed counters. A line is never stored."""
     def __init__(self):
-        self.entries = self.ignored = self.overlong = 0
+        self.entries = self.ignored = self.overlong = self.undated = 0
         self.first_at = self.last_at = None
         self.loggers = Counter()
         self.monthly, self.running = [], []
@@ -346,15 +363,13 @@ class Projection:
             tick, _, message = line.decode('utf-8').rstrip('\r').partition(' ')
             at = timestamp(tick)
         except (Refused, UnicodeError):
-            self.ignored += 1
+            self.ignored += 1; self.undated += 1
             return
         self.first_at = at if self.first_at is None else min(self.first_at, at)
         self.last_at = at if self.last_at is None else max(self.last_at, at)
         head = LOGGER.match(message)
         key = '%s %s' % (head[1], head[2]) if head else 'other'
-        if key not in self.loggers and len(self.loggers) >= MAX_LOGGERS:
-            key = 'other'
-        self.loggers[key] += 1
+        self.loggers[key if key in LOGGER_KEYS else 'other'] += 1
         if not self.match(message, at):
             self.ignored += 1
 
@@ -426,7 +441,7 @@ class Projection:
             return {k: dict(count=v['count'], first_at=v['first_at'], last_at=v['last_at'], kinds=dict(v['kinds']))
                     for k, v in table.items()}
         return dict(scope='since_container_start', entries_inspected=self.entries, ignored_entries=self.ignored,
-            overlong_entries=self.overlong, first_at=self.first_at, last_at=self.last_at,
+            overlong_entries=self.overlong, undated_entries=self.undated, first_at=self.first_at, last_at=self.last_at,
             loggers=dict(self.loggers),
             monthly_status=dict(count=self.monthly_total, by_last=dict(self.monthly_by_last),
                 blank=self.monthly_blank, recent=recent(self.monthly)),
@@ -511,20 +526,20 @@ def _validate(value):
     _time(box['started_at'])
     logs = value['logs']
     require(isinstance(logs, dict) and set(logs) == set(
-        ('scope entries_inspected ignored_entries overlong_entries first_at last_at loggers monthly_status '
+        ('scope entries_inspected ignored_entries overlong_entries undated_entries first_at last_at loggers monthly_status '
          'running_status monthly_sends running_sends monthly_copies monthly_top_cleared events jobs').split())
         and logs['scope'] == 'since_container_start', 'output_refused')
     total = logs['entries_inspected']
     require(integer(total) and integer(logs['ignored_entries'], total) and integer(logs['overlong_entries'], total)
+        and integer(logs['undated_entries'], logs['ignored_entries'])
         and integer(logs['monthly_copies'], total) and integer(logs['monthly_top_cleared'], total), 'output_refused')
     require((logs['first_at'] is None) == (logs['last_at'] is None), 'output_refused')
     if logs['first_at'] is not None:
         _time(logs['first_at']); _time(logs['last_at'])
         require(logs['first_at'] <= logs['last_at'], 'output_refused')
     loggers = logs['loggers']
-    require(isinstance(loggers, dict) and len(loggers) <= MAX_LOGGERS + 1 and all(
-        isinstance(k, str) and (k == 'other' or LOGGER.fullmatch(k)) and integer(n, total) and n > 0
-        for k, n in loggers.items()), 'output_refused')
+    _counted(loggers, LOGGER_KEYS, total)
+    require(sum(loggers.values()) == total - logs['overlong_entries'] - logs['undated_entries'], 'output_refused')
     for name, keys, codes in (('monthly_status', MONTHLY_KEYS, MONTHLY_CODES),
                               ('running_status', RUNNING_KEYS, RUNNING_CODES)):
         box = logs[name]

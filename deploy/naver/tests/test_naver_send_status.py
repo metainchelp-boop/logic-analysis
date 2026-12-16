@@ -36,7 +36,7 @@ def running(last='BUDGET', idle=0):
 
 def inspected(**overrides):
     value = dict(id=CID, image=D.IMAGE, running=True, paused=False, restarting=False, started_at=START,
-        restart_count=0, source=D.SOURCE, switch=['true', None])
+        restart_count=0, source=D.SOURCE, switch=[D.SWITCH + '=true', None])
     value.update(overrides)
     return json.dumps(value).encode()
 
@@ -85,6 +85,7 @@ class ProjectionTest(unittest.TestCase):
             line('INFO naver_engine.monthly_send 월간 숫자 전송: 가망 %s · 2026-11 · 7 · duplicate' % PID, tick(3, 3)),
             line('INFO naver_engine.monthly_send 월간 숫자 사본: 가망 %s · 2026-11 · %s' % (PID, CANARY), tick(3, 4)),
             line('INFO naver_engine.collect 수집 %s' % CANARY, tick(3, 5)),
+            line('WARNING naver_secret_%s 아무 말' % PID, tick(3, 6)),
         ])
         result = run(fake)
         self.assertEqual(result['status'], 'observed')
@@ -100,8 +101,10 @@ class ProjectionTest(unittest.TestCase):
         self.assertEqual(logs['running_sends'], {'codes': {'stored': 1, 'status-4xx': 1}, 'months': {'2026-12': 2}})
         self.assertEqual(logs['monthly_sends']['codes'], {'duplicate': 1})
         self.assertEqual(logs['monthly_copies'], 1)
-        self.assertEqual(logs['entries_inspected'], 9); self.assertEqual(logs['ignored_entries'], 1)
-        self.assertEqual(logs['loggers']['INFO naver_engine.collect'], 1)
+        self.assertEqual(logs['entries_inspected'], 10); self.assertEqual(logs['ignored_entries'], 2)
+        # Only the product's own logger names are kept; anything else folds into 'other'.
+        self.assertEqual(logs['loggers'], {'INFO naver_runtime.scheduler': 4, 'INFO naver_engine.running_send': 2,
+                                           'INFO naver_engine.monthly_send': 2, 'other': 2})
         self.assertEqual(result['container']['monthly_switch'], 'on')
         self.assertTrue(result['container']['source_matches'])
 
@@ -109,6 +112,8 @@ class ProjectionTest(unittest.TestCase):
         fake = Fake(err=[
             line('ERROR naver_runtime.scheduler 진행분 전송 쉼: 전산이 진행분을 잇달아 거절했습니다'),
             line('ERROR naver_runtime.scheduler 진행분 전송 실패: StoreBusy'),
+            line('ERROR naver_runtime.scheduler 진행분 전송 실패: RunningTableMismatch'),
+            line('ERROR naver_runtime.scheduler 진행분 현황을 읽지 못했습니다: RunningTableMismatch'),
             line('ERROR naver_runtime.scheduler 월간 숫자 전송 실패: %s' % CANARY),
             line('ERROR naver_runtime.scheduler 예약 작업 실패: monthly OperationalError'),
             line('ERROR naver_runtime.scheduler 예약 작업 실패: %s ValueError' % 'secret_job'),
@@ -116,7 +121,8 @@ class ProjectionTest(unittest.TestCase):
         ])
         logs = run(fake)['logs']
         self.assertEqual(logs['events']['running_reject_rest']['count'], 1)
-        self.assertEqual(logs['events']['running_failed']['kinds'], {'StoreBusy': 1})
+        self.assertEqual(logs['events']['running_failed']['kinds'], {'StoreBusy': 1, 'RunningTableMismatch': 1})
+        self.assertEqual(logs['events']['running_status_failed']['kinds'], {'RunningTableMismatch': 1})
         self.assertEqual(logs['events']['monthly_failed']['kinds'], {'unrecognized': 1})
         self.assertEqual(logs['jobs']['monthly']['kinds'], {'OperationalError': 1})
         self.assertEqual(logs['jobs']['unrecognized']['kinds'], {'ValueError': 1})
@@ -144,7 +150,7 @@ class ProjectionTest(unittest.TestCase):
         logs = run(fake)['logs']
         self.assertEqual(logs['entries_inspected'], 5)
         self.assertEqual(logs['overlong_entries'], 1)
-        self.assertEqual(logs['ignored_entries'], 2)
+        self.assertEqual((logs['ignored_entries'], logs['undated_entries']), (2, 2))
         self.assertEqual((logs['running_status']['count'], logs['monthly_status']['count']), (1, 1))
 
     def test_recent_rows_are_newest_ten_in_time_order(self):
@@ -176,7 +182,8 @@ class ContainerTest(unittest.TestCase):
         self.assertEqual(run(Fake(ps=b'abc'))['error'], 'container_unexpected')
 
     def test_change_during_read_withholds_everything(self):
-        for later in (inspected(restart_count=1), inspected(started_at='2026-12-16T05:00:00Z'), inspected(switch=['false', None])):
+        for later in (inspected(restart_count=1), inspected(started_at='2026-12-16T05:00:00Z'),
+                      inspected(switch=[D.SWITCH + '=false', None])):
             fake = Fake(err=[line(running())], states=[inspected(), later])
             result = run(fake)
             self.assertEqual((result['status'], result['error'], result['logs']), ('failed', 'container_changed', None))
@@ -185,12 +192,17 @@ class ContainerTest(unittest.TestCase):
         self.assertEqual(run(Fake(code=1))['error'], 'docker_failed')
 
     def test_switch_words_never_echo_value(self):
-        cases = {('true',): 'on', ('ON',): 'on', ('1',): 'on', ('false',): 'off', ('',): 'off', ('0',): 'off',
-                 (CANARY,): 'invalid', (): 'absent', ('true', 'true'): 'duplicate'}
+        cases = {('true',): 'on', ('ON',): 'on', (' 1 ',): 'on', ('false',): 'off', ('',): 'off', ('0',): 'off',
+                 (CANARY,): 'invalid', ('on=extra',): 'invalid', ('true=1',): 'invalid', (): 'absent',
+                 ('true', 'true'): 'duplicate'}
         for values, word in cases.items():
-            result = run(Fake(states=[inspected(switch=[*values, None])] * 2))
-            self.assertEqual(result['container']['monthly_switch'], word)
+            entries = [D.SWITCH + '=' + v for v in values]
+            result = run(Fake(states=[inspected(switch=[*entries, None])] * 2))
+            self.assertEqual(result['container']['monthly_switch'], word, values)
             self.assertNotIn(CANARY, json.dumps(result))
+        for bad in (['OTHER=true', None], [D.SWITCH, None], [1, None], ['true']):
+            result = run(Fake(states=[inspected(switch=bad)]))
+            self.assertEqual((result['status'], result['error']), ('failed', 'container_unexpected'))
 
     def test_source_label_mismatch_is_reported_not_refused(self):
         result = run(Fake(states=[inspected(source='')] * 2))
@@ -205,7 +217,7 @@ class ContainerTest(unittest.TestCase):
         inspect = fake.calls[1]
         self.assertEqual(inspect[5:9], ['inspect', '--type', 'container', '--format'])
         self.assertEqual(inspect[-1], CID)
-        self.assertIn('{{if eq (index $p 0) "NAVER_ENGINE_MONTHLY_ENABLED"}}', inspect[9])
+        self.assertIn('{{if eq (index $p 0) "NAVER_ENGINE_MONTHLY_ENABLED"}}{{json $e}},{{end}}', inspect[9])
         self.assertNotIn('{{json .Config.Env}}', inspect[9])
         for argv in fake.calls:
             self.assertFalse(set(argv) & {'exec', 'run', 'stop', 'rm', 'restart', 'kill', 'cp'})
@@ -223,6 +235,8 @@ class ReportTest(unittest.TestCase):
             lambda r: r['logs']['running_status']['recent'][0].update(possibility=PID),
             lambda r: r['logs']['running_status']['recent'][0].update(month=CANARY),
             lambda r: r['logs']['loggers'].update({CANARY: 1}),
+            lambda r: r['logs']['loggers'].update({'INFO naver_secret_name': 1}),
+            lambda r: r['logs']['loggers'].update({'other': 99}),
             lambda r: r['logs']['running_sends']['codes'].update({CANARY: 1}),
             lambda r: r['container'].update(monthly_switch='true'),
             lambda r: r['container'].update(image_matches=False),
