@@ -93,8 +93,15 @@ on:
 
 jobs:
   diagnose:
+    environment: production
     runs-on: ubuntu-latest
     steps:
+      - name: 운영 비밀값을 쓰는 수동 실행은 대표 계정만
+        # 2026-12-17 대표 승인(비밀값 보호) — 비밀값은 본선 전용 보호 칸(production)에만 있고, 손으로 돌리는 실행은 저장소 주인 계정만 허용한다.
+        if: github.event_name == 'workflow_dispatch' && github.triggering_actor != github.repository_owner
+        run: |
+          echo "운영 비밀값을 쓰는 수동 실행은 대표 계정만 할 수 있습니다."
+          exit 1
       # ── 신고 #276 플레이스 분석 캡처 판독 재현 (2026-09-23 · 읽기 전용) ──
       # 「내 업체를 찾지 못했습니다」가 이 업체만의 이름 불일치인지, 서버 판독기가 지금 네이버 목록을
       # 못 읽는 것인지 가른다. ⚠️ 저장소 공개 — 업체명·키워드·지역은 해시로만 찍는다.
