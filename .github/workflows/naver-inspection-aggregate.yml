@@ -22,6 +22,7 @@ concurrency:
 
 jobs:
   sealed_snapshot:
+    environment: production
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
@@ -35,9 +36,9 @@ jobs:
           HOST_FINGERPRINT: ${{ secrets.VPS_HOST_FINGERPRINT }}
         run: |
           set -euo pipefail
-          [ "$ACTOR" = metainchelp-boop ] && [ "$TRIGGERING_ACTOR" = metainchelp-boop ]
+          [ "$ACTOR" = metainchelp-boop ] && [ "$TRIGGERING_ACTOR" = metainchelp-boop ] || { echo ACTOR_REFUSED; exit 1; }
           [ "$REPOSITORY" = metainchelp-boop/logic-analysis ]
-          [ "$REF" = refs/heads/main ] && [ "$ATTEMPT" = 1 ]
+          [ "$REF" = refs/heads/main ] && [ "$ATTEMPT" = 1 ] || { echo RUN_REFUSED; exit 1; }
           [[ "$HOST_FINGERPRINT" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]]
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -96,7 +97,7 @@ jobs:
             set -eu
             [ "$(id -u)" = 0 ]
             printf '%s' "$NSI_RUN" | grep -Eq '^[0-9]+-1$'
-            [ -d /tmp ] && [ ! -L /tmp ]
+            [ -d /tmp ] && [ ! -L /tmp ] || exit 1
             umask 077
             mkdir "/tmp/metainc-naver-inspection-$NSI_RUN"
       - name: 공개 helper·인증서만 전송
@@ -125,12 +126,12 @@ jobs:
             [ "$(id -u)" = 0 ]
             printf '%s' "$NSI_RUN" | grep -Eq '^[0-9]+-1$'
             incoming="/tmp/metainc-naver-inspection-$NSI_RUN"
-            [ -d "$incoming" ] && [ ! -L "$incoming" ]
+            [ -d "$incoming" ] && [ ! -L "$incoming" ] || exit 1
             [ "$(stat -c '%u:%a' "$incoming")" = 0:700 ]
             for pair in "inspection_aggregate.py:$NSI_SHA" "recipient.pem:$NSI_CERT_SHA" "binding.json:$NSI_BINDING_SHA"; do
               name=${pair%%:*};expected=${pair#*:};file="$incoming/$name"
               printf '%s' "$expected" | grep -Eq '^[0-9a-f]{64}$'
-              [ -f "$file" ] && [ ! -L "$file" ]
+              [ -f "$file" ] && [ ! -L "$file" ] || exit 1
               [ "$(stat -c '%u:%h:%a' "$file")" = 0:1:644 ]
               [ "$(sha256sum "$file" | cut -d' ' -f1)" = "$expected" ]
             done
@@ -165,12 +166,12 @@ jobs:
             set -eu
             printf '%s' "$NSI_RUN" | grep -Eq '^[0-9]+-1$'
             incoming="/tmp/metainc-naver-inspection-$NSI_RUN"
-            [ -d "$incoming" ] && [ ! -L "$incoming" ]
+            [ -d "$incoming" ] && [ ! -L "$incoming" ] || exit 1
             [ "$(stat -c '%u:%a' "$incoming")" = 0:700 ]
             for name in inspection_aggregate.py recipient.pem binding.json; do
               file="$incoming/$name"
               if [ -e "$file" ] || [ -L "$file" ]; then
-                [ -f "$file" ] && [ ! -L "$file" ]
+                [ -f "$file" ] && [ ! -L "$file" ] || exit 1
                 [ "$(stat -c '%u:%h:%a' "$file")" = 0:1:644 ]
                 rm -f -- "$file"
               fi

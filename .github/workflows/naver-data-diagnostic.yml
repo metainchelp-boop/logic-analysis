@@ -9,6 +9,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   diagnostic:
+    environment: production
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
