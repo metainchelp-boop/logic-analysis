@@ -14,6 +14,10 @@ import proposal_facts
 logger = logging.getLogger(__name__)
 
 
+# 문장 판본 — 3: 2026-12-17 쉬운 말 2차(키워드 확장 · 공략 키워드 · 이탈 단계 문장).
+# 전산 제안서 화면은 이 값이 3 이상인 묶음에만 장표 고정 글자(영어 소제목 · 화살표)를 우리말로 바꿔 보여 준다.
+# 그 전에 만든 묶음은 값이 없어 종전 글자 그대로 — 문장을 바꾸면 이 값을 올리고 전산 쪽과 맞춘다.
+COPY_WORDING = 3
 MAX_MAN = 10_000_000  # 만원 — 1천억 원. 그보다 크면 잘못 넣은 값으로 보고 버린다.
 
 
@@ -143,9 +147,9 @@ def enrich(payload, api_key=None, client=None, now=None, fetch=None):
         key = api_key if api_key is not None else os.getenv("ANTHROPIC_API_KEY", "")
         res = proposal_copy.generate(facts, api_key=key or None, client=client)
         out["copy"] = res.get("copy") or {}
-        out["copyMeta"] = {"source": res.get("source") or {}, "aiProblems": res.get("aiProblems") or []}
+        out["copyMeta"] = {"source": res.get("source") or {}, "aiProblems": res.get("aiProblems") or [], "wording": COPY_WORDING}
     except Exception as e:
         logger.warning(f"[제안서v3] 문장 생성 실패 — 규칙 문장으로: {e}")
         out["copy"] = proposal_copy.template(facts)
-        out["copyMeta"] = {"source": {"template": True}, "aiProblems": ["generate-failed"]}
+        out["copyMeta"] = {"source": {"template": True}, "aiProblems": ["generate-failed"], "wording": COPY_WORDING}
     return out
