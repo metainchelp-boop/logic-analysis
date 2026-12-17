@@ -6,7 +6,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parents[1]
@@ -30,9 +30,9 @@ class SummarizeTests(unittest.TestCase):
             product(2, title="볶음용 멸치", mall="가게A", brand="", price=""),
             product(4, title="GENERIC 생멸치", mall="", brand="산", price=0),
         ]
-        out = sm.summarize("생멸치", products, 12345, "2026-12-16")
+        out = sm.summarize("생멸치", products, 12345, "2026-12-16 22:40:00")
         self.assertEqual(out, {
-            "keyword": "생멸치", "collected_date": "2026-12-16", "sample": 4, "total": 12345,
+            "keyword": "생멸치", "collected_at": "2026-12-16 22:40:00", "sample": 4, "total": 12345,
             "sellers": 2, "top_seller_share": 50.0,
             "branded_ratio": 75.0, "top_brand_share": 50.0,
             "price": {"counted": 2, "avg": 15000, "min": 10000, "max": 20000},
@@ -42,27 +42,40 @@ class SummarizeTests(unittest.TestCase):
     def test_top_500_by_rank_only(self):
         products = [product(r, price="1,000") for r in range(520, 0, -1)]
         products[0]["price"] = "9,999,999"   # 520위 — 요약에 들어가면 최고가가 바뀐다
-        out = sm.summarize("생멸치", products, 900, "2026-12-16")
+        out = sm.summarize("생멸치", products, 900, "2026-12-16 10:00:00")
         self.assertEqual(out["sample"], 500)
         self.assertEqual(out["price"]["max"], 1000)
+        # 1~500위 밖 · 순위 없음만 있으면 요약하지 않는다(정렬 뒤 앞 500개가 아니다).
+        outside = [product(501), product(999), dict(product(1), rank=None), dict(product(1), rank=0),
+                   dict(product(1), rank=True), dict(product(1), rank="3")]
+        self.assertIsNone(sm.summarize("생멸치", outside, 900, "2026-12-16 10:00:00"))
+        self.assertEqual(sm.summarize("생멸치", outside + [product(7)], 900, "2026-12-16 10:00:00")["sample"], 1)
+
+    def test_only_won_prices_count(self):
+        bad = ["-20", "1.5", "10~20", "0", "012", "1,2345", "12,90", "약 1,000", "", None, True, -5, 1.5, 0]
+        good = ["12,900원", " 12900 ", "1,000,000", 5000]
+        products = [product(i + 1, price=v) for i, v in enumerate(bad + good)]
+        price = sm.summarize("생멸치", products, 0, "2026-12-16 10:00:00")["price"]
+        self.assertEqual(price, {"counted": 4, "avg": round((12900 + 12900 + 1000000 + 5000) / 4),
+                                 "min": 5000, "max": 1000000})
 
     def test_missing_parts_stay_missing(self):
-        out = sm.summarize("생멸치", [product(1, mall="", brand="", price="")], 0, "2026-12-16")
+        out = sm.summarize("생멸치", [product(1, mall="", brand="", price="")], 0, "2026-12-16 10:00:00")
         self.assertIsNone(out["total"])
         self.assertIsNone(out["price"])
         self.assertIsNone(out["top_seller_share"])
         self.assertIsNone(out["top_brand_share"])
         self.assertEqual((out["sellers"], out["branded_ratio"]), (0, 0.0))
         for total in (None, True, -1, "120"):
-            self.assertIsNone(sm.summarize("생멸치", [product(1)], total, "2026-12-16")["total"])
+            self.assertIsNone(sm.summarize("생멸치", [product(1)], total, "2026-12-16 10:00:00")["total"])
 
     def test_no_products_is_none_not_zero(self):
         for products in ([], None, ["x"], {"rank": 1}):
-            self.assertIsNone(sm.summarize("생멸치", products, 100, "2026-12-16"))
+            self.assertIsNone(sm.summarize("생멸치", products, 100, "2026-12-16 10:00:00"))
 
     def test_only_numbers_leave(self):
         out = sm.summarize("생멸치", [product(1, title="비밀상품명", mall="비밀가게", brand="비밀브랜드")],
-                           10, "2026-12-16")
+                           10, "2026-12-16 10:00:00")
         text = json.dumps(out, ensure_ascii=False)
         for secret in ("비밀상품명", "비밀가게", "비밀브랜드", "shop.example"):
             self.assertNotIn(secret, text)
@@ -84,39 +97,55 @@ class ReadTests(unittest.TestCase):
         conn.commit()
         conn.close()
 
-    def put(self, keyword, day, products, total=500):
+    def put(self, keyword, received, products, total=500, cycle=None):
+        """received = 실제로 받은 시각('YYYY-MM-DD HH:MM:SS'). cycle = 회차 날짜(밤 21시 이후면 다음 날)."""
         conn = sqlite3.connect(self.db)
-        conn.execute("INSERT INTO collected_serp (keyword, collected_date, total, products_json) VALUES (?,?,?,?)",
-                     (keyword, day.isoformat(), total, products if isinstance(products, str)
-                      else json.dumps(products, ensure_ascii=False)))
+        conn.execute("INSERT INTO collected_serp (keyword, collected_date, total, products_json, created_at)"
+                     " VALUES (?,?,?,?,?)",
+                     (keyword, cycle or received[:10], total, products if isinstance(products, str)
+                      else json.dumps(products, ensure_ascii=False), received))
         conn.commit()
         conn.close()
 
     def read(self, keyword="생멸치"):
         return sm.read_shopping_market(keyword, today=TODAY, db_path=self.db)
 
-    def test_latest_within_seven_days(self):
-        self.put("생멸치", TODAY - timedelta(days=9), [product(1, price="1")])
-        self.put("생멸치", TODAY - timedelta(days=6), [product(1, price="2")])
-        self.put("생멸치", TODAY - timedelta(days=2), [product(1, price="3")])
-        self.put("다른말", TODAY, [product(1, price="4")])
+    def test_latest_received_within_seven_days(self):
+        self.put("생멸치", "2026-12-08 10:00:00", [product(1, price="1")])
+        self.put("생멸치", "2026-12-11 00:00:00", [product(1, price="2")])   # 7일째 첫 순간 — 쓴다
+        self.put("생멸치", "2026-12-15 09:00:00", [product(1, price="3")])
+        self.put("다른말", "2026-12-17 09:00:00", [product(1, price="4")])
         out = self.read("  생멸치 ")
-        self.assertEqual((out["collected_date"], out["price"]["min"]), ("2026-12-15", 3))
+        self.assertEqual((out["collected_at"], out["price"]["min"]), ("2026-12-15 09:00:00", 3))
+
+    def test_evening_upload_is_not_a_future_date(self):
+        # 밤 21시 이후 업로드는 회차 날짜가 다음 날이다 — 받은 시각으로 고르고 받은 시각을 낸다.
+        self.put("생멸치", "2026-12-16 10:00:00", [product(1, price="1")], cycle="2026-12-16")
+        self.put("생멸치", "2026-12-17 21:30:00", [product(1, price="2")], cycle="2026-12-18")
+        out = self.read()
+        self.assertEqual((out["collected_at"], out["price"]["min"]), ("2026-12-17 21:30:00", 2))
+        self.put("다른말", "2026-12-10 23:59:59", [product(1)], cycle="2026-12-11")   # 회차는 7일 안이나 받은 때는 8일째
+        self.assertIsNone(self.read("다른말"))
 
     def test_old_missing_broken_or_empty_is_none(self):
-        self.put("생멸치", TODAY - timedelta(days=7), [product(1)])   # 8일째 — 쓰지 않는다
+        self.put("생멸치", "2026-12-10 23:59:59", [product(1)])   # 8일째 — 쓰지 않는다
         self.assertIsNone(self.read())
         self.assertIsNone(self.read("없는말"))
         self.assertIsNone(self.read("   "))
-        self.put("깨짐", TODAY, "{not json")
+        self.put("깨짐", "2026-12-17 09:00:00", "{not json")
         self.assertIsNone(self.read("깨짐"))
-        self.put("빈목록", TODAY, [])
+        self.put("빈목록", "2026-12-17 09:00:00", [])
         self.assertIsNone(self.read("빈목록"))
-        self.assertIsNone(sm.read_shopping_market("생멸치", today=TODAY,
-                                                  db_path=str(Path(self.dir.name) / "없는.db")))
+
+    def test_missing_db_is_not_created(self):
+        missing = Path(self.dir.name) / "없는 폴더" / "없는.db"
+        missing_here = Path(self.dir.name) / "없는.db"
+        for path in (missing, missing_here):
+            self.assertIsNone(sm.read_shopping_market("생멸치", today=TODAY, db_path=str(path)))
+            self.assertFalse(path.exists())
 
     def test_reads_only(self):
-        self.put("생멸치", TODAY, [product(1)])
+        self.put("생멸치", "2026-12-17 09:00:00", [product(1)])
         before = hashlib.sha256(Path(self.db).read_bytes()).hexdigest()
         self.read()
         self.read("없는말")   # 없을 때도 수집 요청을 넣지 않는다
@@ -133,7 +162,8 @@ class ReadTests(unittest.TestCase):
                 imported |= {a.name.split(".")[0] for a in node.names}
             elif isinstance(node, ast.ImportFrom):
                 imported.add(node.module.split(".")[0])
-        self.assertEqual(imported, {"json", "logging", "sqlite3", "collections", "datetime", "typing", "database"})
+        self.assertEqual(imported, {"json", "logging", "re", "sqlite3", "collections", "datetime", "pathlib",
+                                    "typing", "database"})
 
 
 class RouteTests(unittest.TestCase):

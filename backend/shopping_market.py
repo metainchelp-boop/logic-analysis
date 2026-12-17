@@ -7,25 +7,31 @@
    · 외부 검색 0회 — 쇼핑 검색 API(7월 말 종료)도, 직접 크롤도 부르지 않는다.
    · 수집 요청 큐 등록 0회 — 제안서를 만들 때마다 수집 일을 늘리지 않는다.
    · 쓰기 0회 — SELECT 하나뿐.
+⚠️ 날짜는 실제로 받은 시각(created_at)으로 센다. collected_date 는 밤 21시 이후 업로드를 다음 회차
+   날짜로 적으므로(collector._effective_date) 그대로 쓰면 미래 날짜가 나온다.
 ⚠️ 수집분이 없으면 None. 빈 수집은 저장되지 않으므로(collector.upload_serp) None 은
    「상품 0개」가 아니라 「아직 수집분 없음」이다 — 부르는 쪽이 0개로 읽으면 안 된다.
 ⚠️ 숫자만 내보낸다. 상품명 · 판매처 이름 · 브랜드 이름 · 주소는 내보내지 않는다.
 """
 import json
 import logging
+import re
 import sqlite3
 from collections import Counter
 from datetime import date, timedelta
+from pathlib import Path
 from typing import Optional
 
 import database
 
 logger = logging.getLogger(__name__)
 
-# 수집분 보관은 14일(collect_order). 시장 구도는 하루 안에 크게 바뀌지 않으므로 7일 안의
-# 가장 최근 수집분을 쓰고, 수집한 날을 함께 내보내 문서가 그 날짜를 밝히게 한다.
+# 수집분 보관은 14일(collect_order). 시장 구도는 하루 안에 크게 바뀌지 않으므로 7일 안에 받은
+# 가장 최근 수집분을 쓰고, 받은 시각을 함께 내보내 문서가 그 날짜를 밝히게 한다.
 MAX_AGE_DAYS = 7
 TOP_N = 500
+# 양의 원 단위 가격만: 「12,900」 · 「12900」 · 「12,900원」. 음수 · 소수 · 범위(「10~20」)는 읽지 않는다.
+_PRICE = re.compile(r"\s*([1-9][0-9]{0,2}(?:,[0-9]{3})+|[1-9][0-9]*)\s*원?\s*")
 
 
 def _norm(text) -> str:
@@ -34,32 +40,35 @@ def _norm(text) -> str:
 
 
 def _price(value) -> Optional[int]:
-    """수집 가격 문자열('12,900') → 양의 정수. 읽을 수 없거나 0 이하면 None(평균에서 뺀다)."""
+    """수집 가격('12,900') → 양의 정수. 원 단위 가격 표기가 아니면 None(평균에서 뺀다)."""
     if isinstance(value, bool):
         return None
     if isinstance(value, int):
-        return value if value > 0 else None
-    digits = "".join(ch for ch in str(value or "") if ch.isdigit())
-    if not digits or len(digits) > 12:
+        return value if 0 < value < 10 ** 12 else None
+    if not isinstance(value, str):
         return None
-    number = int(digits)
-    return number if number > 0 else None
+    match = _PRICE.fullmatch(value)
+    if not match:
+        return None
+    digits = match.group(1).replace(",", "")
+    return int(digits) if len(digits) <= 12 else None
 
 
-def _rank(product) -> int:
+def _rank(product) -> Optional[int]:
+    """1~500위만. 순위가 없거나 범위 밖이면 None(요약에서 뺀다)."""
     rank = product.get("rank")
-    return rank if isinstance(rank, int) and not isinstance(rank, bool) and rank > 0 else 10 ** 9
+    if isinstance(rank, int) and not isinstance(rank, bool) and 1 <= rank <= TOP_N:
+        return rank
+    return None
 
 
 def _share(count: int, whole: int) -> float:
     return round(count / whole * 100, 1)
 
 
-def summarize(keyword: str, products, total, collected_date: str) -> Optional[dict]:
-    """수집 상품 목록 → 숫자 요약. 상품이 없으면 None."""
-    items = [p for p in (products or []) if isinstance(p, dict)]
-    items.sort(key=_rank)
-    items = items[:TOP_N]
+def summarize(keyword: str, products, total, collected_at: str) -> Optional[dict]:
+    """수집 상품 목록 → 1~500위 숫자 요약. 그 안에 상품이 없으면 None."""
+    items = [p for p in (products or []) if isinstance(p, dict) and _rank(p) is not None]
     if not items:
         return None
     sample = len(items)
@@ -71,7 +80,8 @@ def summarize(keyword: str, products, total, collected_date: str) -> Optional[di
     reported_total = total if isinstance(total, int) and not isinstance(total, bool) and total > 0 else None
     return {
         "keyword": keyword,
-        "collected_date": collected_date,
+        # 분석 서비스가 이 수집분을 받은 시각(서버 현지 시각 'YYYY-MM-DD HH:MM:SS').
+        "collected_at": collected_at,
         "sample": sample,
         # 네이버가 밝힌 전체 상품 수. 수집분에 없으면 None(sample 로 대신하지 않는다).
         "total": reported_total,
@@ -91,18 +101,21 @@ def summarize(keyword: str, products, total, collected_date: str) -> Optional[di
 
 def read_shopping_market(keyword: str, today: Optional[date] = None,
                          db_path: Optional[str] = None) -> Optional[dict]:
-    """키워드의 최근 7일 안 수집분 하나를 읽어 요약한다. 없거나 읽을 수 없으면 None."""
+    """키워드의 최근 7일 안에 받은 수집분 하나를 읽어 요약한다. 없거나 읽을 수 없으면 None.
+
+    읽기 전용으로 연다(mode=ro) — 파일이 없으면 만들지 않고 실패한다."""
     kw = (keyword or "").strip()
     if not kw:
         return None
-    since = ((today or date.today()) - timedelta(days=MAX_AGE_DAYS - 1)).isoformat()
+    since = ((today or date.today()) - timedelta(days=MAX_AGE_DAYS - 1)).isoformat() + " 00:00:00"
     conn = None
     try:
-        conn = sqlite3.connect(db_path or database.DB_PATH, timeout=5)
+        uri = Path(db_path or database.DB_PATH).resolve().as_uri() + "?mode=ro"
+        conn = sqlite3.connect(uri, uri=True, timeout=5)
         row = conn.execute(
-            "SELECT total, products_json, collected_date FROM collected_serp "
-            "WHERE keyword = ? AND collected_date >= ? "
-            "ORDER BY collected_date DESC LIMIT 1",
+            "SELECT total, products_json, created_at FROM collected_serp "
+            "WHERE keyword = ? AND created_at >= ? "
+            "ORDER BY created_at DESC LIMIT 1",
             (kw, since)).fetchone()
         if not row:
             return None
