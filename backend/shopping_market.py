@@ -6,7 +6,8 @@
 ⚠️ 사내 수집분(collected_serp)에 **이미 있는 것만** 읽는다.
    · 외부 검색 0회 — 쇼핑 검색 API(7월 말 종료)도, 직접 크롤도 부르지 않는다.
    · 수집 요청 큐 등록 0회 — 제안서를 만들 때마다 수집 일을 늘리지 않는다.
-   · 쓰기 0회 — SELECT 하나뿐.
+   · 업무 자료 쓰기 0회 — 읽기 전용(mode=ro)으로 열어 SELECT 하나뿐. 운영 DB 는 WAL 이라 마지막 쓰기 연결이
+     닫혀 있으면 SQLite 가 보조 파일(-shm · -wal)을 새로 만들 수 있다 — 업무 자료는 바뀌지 않는다.
 ⚠️ 날짜는 실제로 받은 시각(created_at)으로 센다. collected_date 는 밤 21시 이후 업로드를 다음 회차
    날짜로 적으므로(collector._effective_date) 그대로 쓰면 미래 날짜가 나온다.
 ⚠️ 수집분이 없으면 None. 빈 수집은 저장되지 않으므로(collector.upload_serp) None 은
@@ -18,7 +19,7 @@ import logging
 import re
 import sqlite3
 from collections import Counter
-from datetime import date, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
@@ -67,9 +68,9 @@ def _share(count: int, whole: int) -> float:
 
 
 def summarize(keyword: str, products, total, collected_at: str) -> Optional[dict]:
-    """수집 상품 목록 → 1~500위 숫자 요약. 그 안에 상품이 없으면 None."""
+    """수집 상품 목록 → 1~500위 숫자 요약. 그 안에 상품이 없거나 같은 순위가 두 번 나오면 None(믿을 수 없는 자료)."""
     items = [p for p in (products or []) if isinstance(p, dict) and _rank(p) is not None]
-    if not items:
+    if not items or len({_rank(p) for p in items}) != len(items):
         return None
     sample = len(items)
     prices = [v for v in (_price(p.get("price")) for p in items) if v is not None]
@@ -99,24 +100,26 @@ def summarize(keyword: str, products, total, collected_at: str) -> Optional[dict
     }
 
 
-def read_shopping_market(keyword: str, today: Optional[date] = None,
+def read_shopping_market(keyword: str, now: Optional[datetime] = None,
                          db_path: Optional[str] = None) -> Optional[dict]:
-    """키워드의 최근 7일 안에 받은 수집분 하나를 읽어 요약한다. 없거나 읽을 수 없으면 None.
+    """키워드의 최근 7일 안(지금 시각까지)에 받은 수집분 하나를 읽어 요약한다. 없거나 읽을 수 없으면 None.
 
     읽기 전용으로 연다(mode=ro) — 파일이 없으면 만들지 않고 실패한다."""
     kw = (keyword or "").strip()
     if not kw:
         return None
-    since = ((today or date.today()) - timedelta(days=MAX_AGE_DAYS - 1)).isoformat() + " 00:00:00"
+    now = now or datetime.now()   # created_at 과 같은 서버 현지 시각
+    since = (now.date() - timedelta(days=MAX_AGE_DAYS - 1)).isoformat() + " 00:00:00"
+    until = now.strftime("%Y-%m-%d %H:%M:%S")
     conn = None
     try:
         uri = Path(db_path or database.DB_PATH).resolve().as_uri() + "?mode=ro"
         conn = sqlite3.connect(uri, uri=True, timeout=5)
         row = conn.execute(
             "SELECT total, products_json, created_at FROM collected_serp "
-            "WHERE keyword = ? AND created_at >= ? "
+            "WHERE keyword = ? AND created_at >= ? AND created_at <= ? "
             "ORDER BY created_at DESC LIMIT 1",
-            (kw, since)).fetchone()
+            (kw, since, until)).fetchone()
         if not row:
             return None
         return summarize(kw, json.loads(row[1] or "[]"), row[0], row[2])

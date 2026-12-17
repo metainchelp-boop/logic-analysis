@@ -6,14 +6,14 @@ import sqlite3
 import sys
 import tempfile
 import unittest
-from datetime import date
+from datetime import datetime
 from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 import shopping_market as sm
 
-TODAY = date(2026, 12, 17)
+NOW = datetime(2026, 12, 17, 14, 0, 0)
 
 
 def product(rank, title="생 멸치 1kg", mall="가게A", brand="", price="12,900"):
@@ -50,6 +50,14 @@ class SummarizeTests(unittest.TestCase):
                    dict(product(1), rank=True), dict(product(1), rank="3")]
         self.assertIsNone(sm.summarize("생멸치", outside, 900, "2026-12-16 10:00:00"))
         self.assertEqual(sm.summarize("생멸치", outside + [product(7)], 900, "2026-12-16 10:00:00")["sample"], 1)
+
+    def test_repeated_rank_is_not_trusted(self):
+        self.assertIsNone(sm.summarize("생멸치", [product(1) for _ in range(501)], 9, "2026-12-16 10:00:00"))
+        self.assertIsNone(sm.summarize("생멸치", [product(1), product(2), product(2, mall="가게B")], 9,
+                                       "2026-12-16 10:00:00"))
+        # 범위 밖 순위가 겹치는 것은 상관없다(어차피 뺀다).
+        self.assertEqual(sm.summarize("생멸치", [product(1), product(600), product(600)], 9,
+                                      "2026-12-16 10:00:00")["sample"], 1)
 
     def test_only_won_prices_count(self):
         bad = ["-20", "1.5", "10~20", "0", "012", "1,2345", "12,90", "약 1,000", "", None, True, -5, 1.5, 0]
@@ -108,7 +116,7 @@ class ReadTests(unittest.TestCase):
         conn.close()
 
     def read(self, keyword="생멸치"):
-        return sm.read_shopping_market(keyword, today=TODAY, db_path=self.db)
+        return sm.read_shopping_market(keyword, now=NOW, db_path=self.db)
 
     def test_latest_received_within_seven_days(self):
         self.put("생멸치", "2026-12-08 10:00:00", [product(1, price="1")])
@@ -122,10 +130,22 @@ class ReadTests(unittest.TestCase):
         # 밤 21시 이후 업로드는 회차 날짜가 다음 날이다 — 받은 시각으로 고르고 받은 시각을 낸다.
         self.put("생멸치", "2026-12-16 10:00:00", [product(1, price="1")], cycle="2026-12-16")
         self.put("생멸치", "2026-12-17 21:30:00", [product(1, price="2")], cycle="2026-12-18")
-        out = self.read()
+        out = sm.read_shopping_market("생멸치", now=datetime(2026, 12, 17, 22, 0, 0), db_path=self.db)
         self.assertEqual((out["collected_at"], out["price"]["min"]), ("2026-12-17 21:30:00", 2))
         self.put("다른말", "2026-12-10 23:59:59", [product(1)], cycle="2026-12-11")   # 회차는 7일 안이나 받은 때는 8일째
         self.assertIsNone(self.read("다른말"))
+
+    def test_received_after_now_is_not_used(self):
+        # 조회는 12/17 14:00 — 그보다 뒤에 받았다고 적힌 줄은 쓰지 않는다(시계 어긋남 등).
+        self.put("생멸치", "2026-12-17 13:59:59", [product(1, price="1")], cycle="2026-12-17")
+        self.put("생멸치", "2026-12-17 23:00:00", [product(1, price="2")], cycle="2026-12-18")
+        self.put("생멸치", "2026-12-18 23:00:00", [product(1, price="3")], cycle="2026-12-19")
+        out = self.read()
+        self.assertEqual((out["collected_at"], out["price"]["min"]), ("2026-12-17 13:59:59", 1))
+        self.put("다른말", "2026-12-17 14:00:01", [product(1)])
+        self.assertIsNone(self.read("다른말"))
+        self.put("경계", "2026-12-17 14:00:00", [product(1)])
+        self.assertEqual(self.read("경계")["collected_at"], "2026-12-17 14:00:00")
 
     def test_old_missing_broken_or_empty_is_none(self):
         self.put("생멸치", "2026-12-10 23:59:59", [product(1)])   # 8일째 — 쓰지 않는다
@@ -141,7 +161,7 @@ class ReadTests(unittest.TestCase):
         missing = Path(self.dir.name) / "없는 폴더" / "없는.db"
         missing_here = Path(self.dir.name) / "없는.db"
         for path in (missing, missing_here):
-            self.assertIsNone(sm.read_shopping_market("생멸치", today=TODAY, db_path=str(path)))
+            self.assertIsNone(sm.read_shopping_market("생멸치", now=NOW, db_path=str(path)))
             self.assertFalse(path.exists())
 
     def test_reads_only(self):
