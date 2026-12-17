@@ -163,8 +163,9 @@ def test_keyword_volume_preserves_reportable_counts():
     response = Mock(status_code=200)
     response.json.return_value = {"keywordList": [
         {"relKeyword": "ABC조명부품", "monthlyPcQcCnt": 800, "monthlyMobileQcCnt": 900},
-        {"relKeyword": "ABC조명", "monthlyPcQcCnt": "< 10", "monthlyMobileQcCnt": 0},
-        {"relKeyword": "천가방", "monthlyMobileQcCnt": 10},
+        {"relKeyword": "ABC조명", "monthlyPcQcCnt": "< 10", "monthlyMobileQcCnt": 0,
+         "monthlyAvePcClkCnt": 1.5, "monthlyAveMobileClkCnt": 0, "plAvgDepth": 15},
+        {"relKeyword": "천가방", "monthlyMobileQcCnt": 10, "monthlyAveMobileClkCnt": "< 10"},
     ]}
     with patch.multiple(nc, SEARCHAD_API_KEY="k", SEARCHAD_SECRET_KEY="s", SEARCHAD_CUSTOMER_ID="c"), \
             patch.object(nc.requests, "get", return_value=response):
@@ -178,6 +179,10 @@ def test_keyword_volume_preserves_reportable_counts():
     assert [(r["monthlyPcQcCnt"], r["monthlyMobileQcCnt"]) for r in rows] == [
         (10, 0), (0, 10),
     ]
+    # 제안서 4쪽: 클릭 · 광고 수도 원문을 따로 — 누락(None)과 0 과 미만 표기를 가른다.
+    assert [(r["rawMonthlyAvePcClkCnt"], r["rawMonthlyAveMobileClkCnt"], r["rawPlAvgDepth"])
+            for r in rows] == [(1.5, 0, 15), (None, "< 10", None)]
+    assert [(r["monthlyAvePcClkCnt"], r["plAvgDepth"]) for r in rows] == [(1.5, 15), (0.0, 0)]
 
 
 def test_keyword_volume_contract_fields():

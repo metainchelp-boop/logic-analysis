@@ -856,6 +856,11 @@ def get_keyword_volume(keywords: List[str]) -> List[Dict]:
                         "monthlyAvePcClkCnt": _safe_float(kd.get("monthlyAvePcClkCnt")),
                         "monthlyAveMobileClkCnt": _safe_float(kd.get("monthlyAveMobileClkCnt")),
                         "plAvgDepth": _safe_int(kd.get("plAvgDepth")),
+                        # 제안서 4쪽(2026-12-17): 위 두 칸은 없으면 0 으로 채운다 — 기존 화면용으로 그대로 두고,
+                        # 원문(미만 표기 · 누락 = None)을 따로 내보내 「없음」을 「0」으로 읽지 않게 한다.
+                        "rawMonthlyAvePcClkCnt": kd.get("monthlyAvePcClkCnt"),
+                        "rawMonthlyAveMobileClkCnt": kd.get("monthlyAveMobileClkCnt"),
+                        "rawPlAvgDepth": kd.get("plAvgDepth"),
                         "compIdx": kd.get("compIdx", ""),
                     })
 
