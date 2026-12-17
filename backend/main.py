@@ -43,6 +43,7 @@ from collector import router as collector_router, init_collector_db
 import rank_link
 from rank_link import init_rank_link_db
 from datalab import analyze_datalab, get_proposal_search_months, get_proposal_search_trend
+from shopping_market import read_shopping_market
 
 logger = logging.getLogger(__name__)
 
@@ -1483,6 +1484,16 @@ def proposal_search_months(req: ProposalSearchTrendRequest, current_user: dict =
     if not 1 <= len(keyword) <= 100 or not keyword.isprintable():
         raise HTTPException(status_code=400, detail="키워드를 1~100자로 입력해 주세요.")
     return {"success": True, "data": get_proposal_search_months(keyword)}
+
+
+@app.post("/api/keyword/shopping-market")
+def proposal_shopping_market(req: ProposalSearchTrendRequest, current_user: dict = Depends(get_current_user)):
+    """제안서 4쪽 상위 쇼핑 상품 시장 요약 — 사내 수집분만 읽는다(외부 검색 · 수집 요청 0회).
+    수집분이 없으면 data=None(「상품 0개」가 아님). 숫자만 내보낸다."""
+    keyword = req.keyword.strip()
+    if not 1 <= len(keyword) <= 100 or not keyword.isprintable():
+        raise HTTPException(status_code=400, detail="키워드를 1~100자로 입력해 주세요.")
+    return {"success": True, "data": read_shopping_market(keyword)}
 
 
 @app.post("/api/keyword/volume")

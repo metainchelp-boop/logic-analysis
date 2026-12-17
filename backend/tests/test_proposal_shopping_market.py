@@ -1,0 +1,155 @@
+"""제안서 4쪽 상위 쇼핑 상품 시장 요약 — 수집분만 읽고, 없으면 비우고, 숫자만 낸다. 네트워크 미사용."""
+import ast
+import hashlib
+import json
+import sqlite3
+import sys
+import tempfile
+import unittest
+from datetime import date, timedelta
+from pathlib import Path
+
+BACKEND = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BACKEND))
+import shopping_market as sm
+
+TODAY = date(2026, 12, 17)
+
+
+def product(rank, title="생 멸치 1kg", mall="가게A", brand="", price="12,900"):
+    return {"rank": rank, "productId": str(rank), "title": title, "link": f"https://shop.example/{rank}",
+            "price": price, "mallName": mall, "brand": brand, "category1": "식품", "reviewCount": "3"}
+
+
+class SummarizeTests(unittest.TestCase):
+    def test_numbers_from_collected_products(self):
+        products = [
+            product(3, title="국산 생멸치", mall="가게B", brand="바다", price="20,000"),
+            product(1, title="생 멸치 1kg", mall="가게A", brand="바다", price="10,000"),
+            "깨진 줄",
+            product(2, title="볶음용 멸치", mall="가게A", brand="", price=""),
+            product(4, title="GENERIC 생멸치", mall="", brand="산", price=0),
+        ]
+        out = sm.summarize("생멸치", products, 12345, "2026-12-16")
+        self.assertEqual(out, {
+            "keyword": "생멸치", "collected_date": "2026-12-16", "sample": 4, "total": 12345,
+            "sellers": 2, "top_seller_share": 50.0,
+            "branded_ratio": 75.0, "top_brand_share": 50.0,
+            "price": {"counted": 2, "avg": 15000, "min": 10000, "max": 20000},
+            "keyword_in_name_ratio": 75.0,
+        })
+
+    def test_top_500_by_rank_only(self):
+        products = [product(r, price="1,000") for r in range(520, 0, -1)]
+        products[0]["price"] = "9,999,999"   # 520위 — 요약에 들어가면 최고가가 바뀐다
+        out = sm.summarize("생멸치", products, 900, "2026-12-16")
+        self.assertEqual(out["sample"], 500)
+        self.assertEqual(out["price"]["max"], 1000)
+
+    def test_missing_parts_stay_missing(self):
+        out = sm.summarize("생멸치", [product(1, mall="", brand="", price="")], 0, "2026-12-16")
+        self.assertIsNone(out["total"])
+        self.assertIsNone(out["price"])
+        self.assertIsNone(out["top_seller_share"])
+        self.assertIsNone(out["top_brand_share"])
+        self.assertEqual((out["sellers"], out["branded_ratio"]), (0, 0.0))
+        for total in (None, True, -1, "120"):
+            self.assertIsNone(sm.summarize("생멸치", [product(1)], total, "2026-12-16")["total"])
+
+    def test_no_products_is_none_not_zero(self):
+        for products in ([], None, ["x"], {"rank": 1}):
+            self.assertIsNone(sm.summarize("생멸치", products, 100, "2026-12-16"))
+
+    def test_only_numbers_leave(self):
+        out = sm.summarize("생멸치", [product(1, title="비밀상품명", mall="비밀가게", brand="비밀브랜드")],
+                           10, "2026-12-16")
+        text = json.dumps(out, ensure_ascii=False)
+        for secret in ("비밀상품명", "비밀가게", "비밀브랜드", "shop.example"):
+            self.assertNotIn(secret, text)
+
+
+class ReadTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.db = str(Path(self.dir.name) / "logic.db")
+        conn = sqlite3.connect(self.db)
+        conn.executescript("""
+            CREATE TABLE collected_serp (id INTEGER PRIMARY KEY AUTOINCREMENT, keyword TEXT NOT NULL,
+                collected_date TEXT NOT NULL, total INTEGER DEFAULT 0, products_json TEXT NOT NULL,
+                product_count INTEGER DEFAULT 0, source TEXT DEFAULT 'extension', created_at TEXT);
+            CREATE TABLE collect_requests (keyword TEXT PRIMARY KEY, status TEXT, requested_at TEXT,
+                attempts INTEGER DEFAULT 0);
+        """)
+        conn.commit()
+        conn.close()
+
+    def put(self, keyword, day, products, total=500):
+        conn = sqlite3.connect(self.db)
+        conn.execute("INSERT INTO collected_serp (keyword, collected_date, total, products_json) VALUES (?,?,?,?)",
+                     (keyword, day.isoformat(), total, products if isinstance(products, str)
+                      else json.dumps(products, ensure_ascii=False)))
+        conn.commit()
+        conn.close()
+
+    def read(self, keyword="생멸치"):
+        return sm.read_shopping_market(keyword, today=TODAY, db_path=self.db)
+
+    def test_latest_within_seven_days(self):
+        self.put("생멸치", TODAY - timedelta(days=9), [product(1, price="1")])
+        self.put("생멸치", TODAY - timedelta(days=6), [product(1, price="2")])
+        self.put("생멸치", TODAY - timedelta(days=2), [product(1, price="3")])
+        self.put("다른말", TODAY, [product(1, price="4")])
+        out = self.read("  생멸치 ")
+        self.assertEqual((out["collected_date"], out["price"]["min"]), ("2026-12-15", 3))
+
+    def test_old_missing_broken_or_empty_is_none(self):
+        self.put("생멸치", TODAY - timedelta(days=7), [product(1)])   # 8일째 — 쓰지 않는다
+        self.assertIsNone(self.read())
+        self.assertIsNone(self.read("없는말"))
+        self.assertIsNone(self.read("   "))
+        self.put("깨짐", TODAY, "{not json")
+        self.assertIsNone(self.read("깨짐"))
+        self.put("빈목록", TODAY, [])
+        self.assertIsNone(self.read("빈목록"))
+        self.assertIsNone(sm.read_shopping_market("생멸치", today=TODAY,
+                                                  db_path=str(Path(self.dir.name) / "없는.db")))
+
+    def test_reads_only(self):
+        self.put("생멸치", TODAY, [product(1)])
+        before = hashlib.sha256(Path(self.db).read_bytes()).hexdigest()
+        self.read()
+        self.read("없는말")   # 없을 때도 수집 요청을 넣지 않는다
+        self.assertEqual(hashlib.sha256(Path(self.db).read_bytes()).hexdigest(), before)
+        conn = sqlite3.connect(self.db)
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM collect_requests").fetchone()[0], 0)
+        conn.close()
+
+    def test_module_cannot_reach_outside(self):
+        tree = ast.parse((BACKEND / "shopping_market.py").read_text(encoding="utf-8"))
+        imported = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported |= {a.name.split(".")[0] for a in node.names}
+            elif isinstance(node, ast.ImportFrom):
+                imported.add(node.module.split(".")[0])
+        self.assertEqual(imported, {"json", "logging", "sqlite3", "collections", "datetime", "typing", "database"})
+
+
+class RouteTests(unittest.TestCase):
+    def test_route_needs_login_and_only_reads(self):
+        tree = ast.parse((BACKEND / "main.py").read_text(encoding="utf-8"))
+        found = [f for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) and any(
+            isinstance(d, ast.Call) and getattr(d.func, "attr", "") == "post"
+            and d.args and getattr(d.args[0], "value", None) == "/api/keyword/shopping-market"
+            for d in f.decorator_list)]
+        self.assertEqual(len(found), 1)
+        source = ast.unparse(found[0])
+        self.assertIn("Depends(get_current_user)", source)
+        self.assertIn("read_shopping_market(keyword)", source)
+        self.assertNotIn("_shared_crawl", source)
+        self.assertNotIn("search_", source)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
