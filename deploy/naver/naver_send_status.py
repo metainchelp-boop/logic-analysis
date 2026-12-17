@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""NAVER 광고센터 월간·진행분 전송 현황 — 읽기 전용 진단.
+"""NAVER 광고센터 월간·진행분·상품 자료 전송 현황 — 읽기 전용 진단.
 
 No app HTTP, DB open, env value output, file content read, or mutation.
 Docker reads only: one ``ps`` by fixed compose labels, ``inspect`` with a fixed template, and ``logs`` since
@@ -11,6 +11,8 @@ The engine (product commit ``SOURCE``) writes the lines this helper reads:
 - ``INFO naver_runtime.scheduler 월간 숫자 현황: …`` / ``진행분 현황: …`` — hourly per-status counts only.
 - ``INFO naver_engine.monthly_send 월간 숫자 전송: 가망 <n> · <YYYY-MM> · <revision> · <code>``
 - ``INFO naver_engine.running_send 진행분 전송: 가망 <n> · <YYYY-MM> · <code>``
+- ``INFO naver_runtime.scheduler 상품 자료 현황: …`` — hourly per-status counts only (no month: one rolling window).
+- ``INFO naver_engine.ad_product_send 상품 자료 전송: 가망 <n> · <copy|withdraw> · <code>``
 - fixed ``ERROR naver_runtime.scheduler …`` failure / stop / rest lines.
 """
 import json
@@ -26,12 +28,14 @@ import time
 from collections import Counter
 from datetime import datetime, timezone
 
-SCHEMA = 'naver-send-status-v1'
-SOURCE = '76718a7c6921fadfeed55ce75f11385562149186'
-IMAGE = 'sha256:818de0850b2db134ee2863dcc8c069c6a94ab4e2de2397fbb6137c1006066516'
+SCHEMA = 'naver-send-status-v2'
+SOURCE = 'fc0b6dc5102028b4c7789da405821aef8f54a078'
+IMAGE = 'sha256:3a5cc4dc94d3802c907ae62f85ded3ecca12681fd5c85e1d3400be13b3f8df5d'
 PROJECT = 'naver-engine'
 SERVICE = 'naver-engine'
 SWITCH = 'NAVER_ENGINE_MONTHLY_ENABLED'
+PRODUCT_SWITCH = 'NAVER_ENGINE_PRODUCT_SPEND_ENABLED'
+SWITCH_WORDS = ('on', 'off', 'invalid', 'absent', 'duplicate')
 ENV = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C', 'LC_ALL': 'C'}
 MAX_LOG = 512 * 1024 * 1024     # bytes streamed from docker logs (never held)
 MAX_LINE = 16384                # longer lines are counted as overlong and skipped
@@ -47,6 +51,9 @@ MONTHLY_CODES = frozenset(('DONE', 'BUDGET', 'NOT_READY', 'AUTH', 'AUTH_WAIT', '
     'DISABLED', 'unrecognized'))
 RUNNING_CODES = frozenset(('DONE', 'BUDGET', 'NOT_READY', 'AUTH', 'REJECT_REST', 'FAILED', 'OUTSIDE_WINDOW',
     'DISABLED', 'unrecognized'))
+# ad_product_send.run_product codes (the status line is skipped for OUTSIDE_WINDOW · DISABLED; FAILED never reaches it).
+PRODUCT_CODES = RUNNING_CODES
+PRODUCT_KINDS = frozenset(('copy', 'withdraw', 'unrecognized'))   # ad_product_send.KIND_COPY · KIND_WITHDRAW
 # result.reason / MonthlySendError.code words of the pinned product (erp_monthly.py · *_send.py).
 SEND_CODES = frozenset(('stored', 'duplicate', 'older', 'no-client', 'call-cap', 'network', 'other', 'status',
     'too-large', 'not-json', 'bad-shape', 'body-shape', 'status-4xx', 'status-5xx', 'status-other',
@@ -56,7 +63,7 @@ KINDS = frozenset(('StoreBusy', 'StoreError', 'StoreRefused', 'OperationalError'
     'TimeoutError', 'OSError', 'PermissionError', 'FileNotFoundError', 'RuntimeError', 'ValueError',
     'TypeError', 'KeyError', 'AttributeError', 'IndexError', 'MemoryError', 'ConnectionRefusedError',
     'ConnectionResetError', 'BrokenPipeError', 'RemoteDisconnected', 'MonthlyTableMismatch', 'RunningTableMismatch',
-    'MonthlyCampaignLate',
+    'MonthlyCampaignLate', 'ProductTableMismatch', 'ProductLate', 'ProductReceiptLost', 'ProductBudget',
     'MonthlySendError', 'MonthlyRejected', 'MonthlyInvalid', 'MonthlyWriteForbidden', 'CredentialsMissing',
     'unrecognized'))
 JOBS = frozenset(('product_source', 'market_source', 'learning_sources', 'org', 'stages', 'accounts', 'pairing',
@@ -75,6 +82,11 @@ EVENTS = (
     ('job_failed', SCHED + r'예약 작업 실패: ([a-z_]{1,32}) (\S{1,64})', 2),
     ('job_record_failed', SCHED + r'예약 작업 실패 기록을 저장하지 못했습니다', None),
     ('cycle_failed', r'ERROR naver_runtime 예약 회차 실패: (\S{1,64})', 1),
+    ('product_failed', SCHED + r'상품 자료 전송 실패: (\S{1,64})', 1),
+    ('product_auth_stop', SCHED + r'상품 자료 전송 중단: 전산이 키를 거절했습니다', None),
+    ('product_reject_rest', SCHED + r'상품 자료 전송 쉼: 전산이 상품 자료를 잇달아 거절했습니다', None),
+    ('product_status_failed', SCHED + r'상품 자료 현황을 읽지 못했습니다: (\S{1,64})', 1),
+    ('product_record_failed', r'ERROR naver_engine\.ad_product_send 상품 자료 전송 상태를 적지 못했습니다: (\S{1,64})', 1),
 )
 CATEGORIES = frozenset(c for c, _, _ in EVENTS)
 N = r'([0-9]{1,9})'
@@ -93,13 +105,17 @@ MONTHLY_SEND = re.compile(r'INFO naver_engine\.monthly_send 월간 숫자 전송
     + r' · \S{1,128} · (\S{1,32})')
 RUNNING_SEND = re.compile(r'INFO naver_engine\.running_send 진행분 전송: 가망 [0-9]{1,12} · ' + MONTH
     + r' · (\S{1,32})')
+PRODUCT_STATUS = re.compile(r'INFO naver_runtime\.scheduler 상품 자료 현황: 반영 ' + N + r' · 대기 ' + N
+    + r' · 광고주 없음 ' + N + r' · 거절 ' + N + r' · 보낼 것 없음 ' + N + r' · 철회 완료 ' + N
+    + r' · 직전 회차 ([A-Z_]{1,24})')
+PRODUCT_SEND = re.compile(r'INFO naver_engine\.ad_product_send 상품 자료 전송: 가망 [0-9]{1,12} · (\S{1,16}) · (\S{1,32})')
 MONTHLY_COPY = re.compile(r'INFO naver_engine\.monthly_send 월간 숫자 사본: 가망 [0-9]{1,12} · .{1,400}')
 MONTHLY_TOP = re.compile(r'INFO naver_engine\.monthly_send 월간 상위 캠페인 비움: 가망 [0-9]{1,12} · .{1,400}')
 LOGGER = re.compile(r'(DEBUG|INFO|WARNING|ERROR|CRITICAL) (\S{1,80})(?: |\Z)')
 # Exact logging.getLogger names of the pinned product. Any other name is folded into 'other' — never echoed.
 LOGGER_NAMES = frozenset(('naver_engine', 'naver_runtime', 'naver_runtime.scheduler', 'naver_engine.web',
     'naver_engine.running_send', 'naver_engine.read', 'naver_engine.monthly_send', 'naver_engine.monthly_campaigns',
-    'naver_engine.erp_read', 'naver_engine.erp_alert', 'naver_engine.morning'))
+    'naver_engine.erp_read', 'naver_engine.erp_alert', 'naver_engine.morning', 'naver_engine.ad_product_send'))
 LOGGER_KEYS = frozenset('%s %s' % (level, name) for level in ('DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL')
     for name in LOGGER_NAMES) | {'other'}
 STAMP = re.compile(r'([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,9}))?(Z|[+-][0-9]{2}:[0-9]{2})\Z')
@@ -107,6 +123,7 @@ CONTAINER_ID = re.compile(r'[0-9a-f]{64}\Z')
 MONTHLY_KEYS = ('applied', 'pending', 'no_client', 'rejected', 'superseded', 'abandoned', 'invalid', 'waiting',
     'first_seen')
 RUNNING_KEYS = ('applied', 'pending', 'no_client', 'rejected', 'idle')
+PRODUCT_KEYS = ('applied', 'pending', 'no_client', 'rejected', 'idle', 'withdrawn')
 
 
 class Refused(Exception):
@@ -148,13 +165,13 @@ def timestamp(value):
         raise Refused('log_shape_refused') from None
 
 
-def _switch_values(entries):
+def _switch_values(entries, switch=SWITCH):
     """Each entry is that one variable's whole ``NAME=value`` (Docker split it only to compare the name)."""
     values = []
     for entry in entries:
         require(isinstance(entry, str), 'container_unexpected')
         name, sep, value = entry.partition('=')
-        require(name == SWITCH and sep == '=', 'container_unexpected')
+        require(name == switch and sep == '=', 'container_unexpected')
         values.append(value)
     return values
 
@@ -303,26 +320,31 @@ class Docker:
         return ids[0]
 
     def state(self, identifier):
-        # Only the switch value is extracted from the environment; every other variable stays inside Docker.
+        # Only the two switch values are extracted from the environment; every other variable stays inside Docker.
+        def pick(field, name):
+            return ('"' + field + '":[{{range $i, $e := .Config.Env}}{{$p := split $e "="}}'
+                '{{if eq (index $p 0) "' + name + '"}}{{json $e}},{{end}}{{end}}null]')
         template = ('{"id":{{json .Id}},"image":{{json .Image}},"running":{{json .State.Running}},'
             '"paused":{{json .State.Paused}},"restarting":{{json .State.Restarting}},'
             '"started_at":{{json .State.StartedAt}},"restart_count":{{json .RestartCount}},'
             '"source":{{json (index .Config.Labels "metainc.naver.preview.source")}},'
-            '"switch":[{{range $i, $e := .Config.Env}}{{$p := split $e "="}}'
-            '{{if eq (index $p 0) "' + SWITCH + '"}}{{json $e}},{{end}}{{end}}null]}')
+            + pick('switch', SWITCH) + ',' + pick('product_switch', PRODUCT_SWITCH) + '}')
         value = decode(self.run('inspect', '--type', 'container', '--format', template, identifier))
         require(isinstance(value, dict) and set(value) == set(
-            'id image running paused restarting started_at restart_count source switch'.split()), 'container_unexpected')
+            'id image running paused restarting started_at restart_count source switch product_switch'.split()),
+            'container_unexpected')
         require(value['id'] == identifier and integer(value['restart_count'])
             and all(type(value[k]) is bool for k in ('running', 'paused', 'restarting'))
             and value['running'] and not value['paused'] and not value['restarting']
-            and isinstance(value['source'], str) and isinstance(value['switch'], list)
-            and value['switch'] and value['switch'][-1] is None, 'container_unexpected')
+            and isinstance(value['source'], str)
+            and all(isinstance(value[k], list) and value[k] and value[k][-1] is None for k in ('switch', 'product_switch')),
+            'container_unexpected')
         require(value['image'] == IMAGE, 'container_unexpected')
         timestamp(value['started_at'])
         return dict(id=value['id'], image=value['image'], started_at=value['started_at'],
             restart_count=value['restart_count'], source_matches=value['source'] == SOURCE,
-            monthly_switch=switch_word(_switch_values(value['switch'][:-1])))
+            monthly_switch=switch_word(_switch_values(value['switch'][:-1])),
+            product_switch=switch_word(_switch_values(value['product_switch'][:-1], PRODUCT_SWITCH)))
 
     def logs(self, identifier, started_at, sink):
         out, err = Lines(sink), Lines(sink)
@@ -345,9 +367,10 @@ class Projection:
         self.entries = self.ignored = self.overlong = self.undated = 0
         self.first_at = self.last_at = None
         self.loggers = Counter()
-        self.monthly, self.running = [], []
-        self.monthly_total = self.running_total = 0
-        self.monthly_by_last, self.running_by_last = Counter(), Counter()
+        self.monthly, self.running, self.product = [], [], []
+        self.monthly_total = self.running_total = self.product_total = 0
+        self.monthly_by_last, self.running_by_last, self.product_by_last = Counter(), Counter(), Counter()
+        self.product_sends, self.product_send_kinds = Counter(), Counter()
         self.monthly_blank = None
         self.monthly_sends, self.running_sends = Counter(), Counter()
         self.monthly_send_months, self.running_send_months = Counter(), Counter()
@@ -400,6 +423,18 @@ class Projection:
             self.running_total += 1; self.running_by_last[last] += 1
             self.keep(self.running, row)
             return True
+        found = PRODUCT_STATUS.fullmatch(message)
+        if found:
+            last = found[7] if found[7] in PRODUCT_CODES else 'unrecognized'
+            row = dict(at=at, **{k: int(found[i + 1]) for i, k in enumerate(PRODUCT_KEYS)}, last=last)
+            self.product_total += 1; self.product_by_last[last] += 1
+            self.keep(self.product, row)
+            return True
+        found = PRODUCT_SEND.fullmatch(message)
+        if found:
+            self.product_send_kinds[found[1] if found[1] in PRODUCT_KINDS else 'unrecognized'] += 1
+            self.product_sends[send_code(found[2])] += 1
+            return True
         found = MONTHLY_SEND.fullmatch(message)
         if found:
             self.monthly_sends[send_code(found[2])] += 1; self.monthly_send_months[found[1]] += 1
@@ -447,6 +482,9 @@ class Projection:
                 blank=self.monthly_blank, recent=recent(self.monthly)),
             running_status=dict(count=self.running_total, by_last=dict(self.running_by_last),
                 recent=recent(self.running)),
+            product_status=dict(count=self.product_total, by_last=dict(self.product_by_last),
+                recent=recent(self.product)),
+            product_sends=dict(codes=dict(self.product_sends), kinds=dict(self.product_send_kinds)),
             monthly_sends=dict(codes=dict(self.monthly_sends), months=dict(self.monthly_send_months)),
             running_sends=dict(codes=dict(self.running_sends), months=dict(self.running_send_months)),
             monthly_copies=self.copies, monthly_top_cleared=self.tops,
@@ -471,7 +509,8 @@ def diagnose(docker):
         result.update(status='observed', postflight_unchanged=True, logs=projection.report(),
             container=dict(running=True, started_at=timestamp(before['started_at']),
                 restart_count=before['restart_count'], image_matches=True,
-                source_matches=before['source_matches'], monthly_switch=before['monthly_switch']))
+                source_matches=before['source_matches'], monthly_switch=before['monthly_switch'],
+                product_switch=before['product_switch']))
     except BaseException as error:
         result = empty_report()
         result['error'] = error.code if isinstance(error, Refused) else 'internal_failure'
@@ -519,15 +558,16 @@ def _validate(value):
         and value['child_cleanup_confirmed'] is True, 'output_refused')
     box = value['container']
     require(isinstance(box, dict) and set(box) == set(
-        'running started_at restart_count image_matches source_matches monthly_switch'.split())
+        'running started_at restart_count image_matches source_matches monthly_switch product_switch'.split())
         and box['running'] is True and box['image_matches'] is True and type(box['source_matches']) is bool
-        and integer(box['restart_count']) and box['monthly_switch'] in ('on', 'off', 'invalid', 'absent', 'duplicate'),
-        'output_refused')
+        and integer(box['restart_count']) and box['monthly_switch'] in SWITCH_WORDS
+        and box['product_switch'] in SWITCH_WORDS, 'output_refused')
     _time(box['started_at'])
     logs = value['logs']
     require(isinstance(logs, dict) and set(logs) == set(
         ('scope entries_inspected ignored_entries overlong_entries undated_entries first_at last_at loggers monthly_status '
-         'running_status monthly_sends running_sends monthly_copies monthly_top_cleared events jobs').split())
+         'running_status product_status monthly_sends running_sends product_sends monthly_copies monthly_top_cleared '
+         'events jobs').split())
         and logs['scope'] == 'since_container_start', 'output_refused')
     total = logs['entries_inspected']
     require(integer(total) and integer(logs['ignored_entries'], total) and integer(logs['overlong_entries'], total)
@@ -541,7 +581,8 @@ def _validate(value):
     _counted(loggers, LOGGER_KEYS, total)
     require(sum(loggers.values()) == total - logs['overlong_entries'] - logs['undated_entries'], 'output_refused')
     for name, keys, codes in (('monthly_status', MONTHLY_KEYS, MONTHLY_CODES),
-                              ('running_status', RUNNING_KEYS, RUNNING_CODES)):
+                              ('running_status', RUNNING_KEYS, RUNNING_CODES),
+                              ('product_status', PRODUCT_KEYS, PRODUCT_CODES)):
         box = logs[name]
         fields = {'count', 'by_last', 'recent'} | ({'blank'} if name == 'monthly_status' else set())
         require(isinstance(box, dict) and set(box) == fields and integer(box['count'], total), 'output_refused')
@@ -550,9 +591,10 @@ def _validate(value):
         rows = box['recent']
         require(isinstance(rows, list) and len(rows) <= min(MAX_RECENT, box['count']), 'output_refused')
         extra = {'oldest_wait_hours', 'mismatch', 'auth', 'step_error'} if name == 'monthly_status' else set()
+        month = set() if name == 'product_status' else {'month'}   # the product window is rolling — no month
         for row in rows:
-            require(isinstance(row, dict) and set(row) == {'at', 'month', 'last', *keys, *extra}
-                and isinstance(row['month'], str) and re.fullmatch(MONTH, row['month'])
+            require(isinstance(row, dict) and set(row) == {'at', 'last', *month, *keys, *extra}
+                and (not month or isinstance(row['month'], str) and re.fullmatch(MONTH, row['month']))
                 and row['last'] in codes and all(integer(row[k], 10**9) for k in keys), 'output_refused')
             _time(row['at'])
             if extra:
@@ -570,6 +612,10 @@ def _validate(value):
         require(isinstance(box, dict) and set(box) == {'codes', 'months'}, 'output_refused')
         _counted(box['codes'], SEND_CODES, total); _months(box['months'], total)
         require(sum(box['codes'].values()) == sum(box['months'].values()), 'output_refused')
+    box = logs['product_sends']
+    require(isinstance(box, dict) and set(box) == {'codes', 'kinds'}, 'output_refused')
+    _counted(box['codes'], SEND_CODES, total); _counted(box['kinds'], PRODUCT_KINDS, total)
+    require(sum(box['codes'].values()) == sum(box['kinds'].values()), 'output_refused')
     for name, words in (('events', CATEGORIES), ('jobs', JOBS)):
         table = logs[name]
         require(isinstance(table, dict) and set(table) <= words, 'output_refused')
