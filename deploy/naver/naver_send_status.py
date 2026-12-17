@@ -90,6 +90,8 @@ EVENTS = (
 )
 CATEGORIES = frozenset(c for c, _, _ in EVENTS)
 N = r'([0-9]{1,9})'
+# Engine possibility numbers: int, 0 < n <= monthly_send.MAX_POSSIBILITY_ID (15 digits), logged with %s — never echoed.
+POSSIBILITY = r'[1-9][0-9]{0,14}'
 MONTH = r'([0-9]{4}-(?:0[1-9]|1[0-2]))'
 YN = r'(예|아니오)'
 FLAGS = r' · 표 불일치 ' + YN + r' · 키 거절 ' + YN + r' · 단계 오류 ' + YN + r' · 직전 회차 ([A-Z_]{1,24})'
@@ -101,16 +103,17 @@ MONTHLY_BLANK = re.compile(r'INFO naver_runtime\.scheduler 월간 숫자 현황:
 RUNNING_STATUS = re.compile(r'INFO naver_runtime\.scheduler 진행분 현황: ' + MONTH
     + r' · 반영 ' + N + r' · 대기 ' + N + r' · 광고주 없음 ' + N + r' · 거절 ' + N + r' · 보낼 것 없음 ' + N
     + r' · 직전 회차 ([A-Z_]{1,24})')
-MONTHLY_SEND = re.compile(r'INFO naver_engine\.monthly_send 월간 숫자 전송: 가망 [0-9]{1,12} · ' + MONTH
+MONTHLY_SEND = re.compile(r'INFO naver_engine\.monthly_send 월간 숫자 전송: 가망 ' + POSSIBILITY + r' · ' + MONTH
     + r' · \S{1,128} · (\S{1,32})')
-RUNNING_SEND = re.compile(r'INFO naver_engine\.running_send 진행분 전송: 가망 [0-9]{1,12} · ' + MONTH
+RUNNING_SEND = re.compile(r'INFO naver_engine\.running_send 진행분 전송: 가망 ' + POSSIBILITY + r' · ' + MONTH
     + r' · (\S{1,32})')
 PRODUCT_STATUS = re.compile(r'INFO naver_runtime\.scheduler 상품 자료 현황: 반영 ' + N + r' · 대기 ' + N
     + r' · 광고주 없음 ' + N + r' · 거절 ' + N + r' · 보낼 것 없음 ' + N + r' · 철회 완료 ' + N
     + r' · 직전 회차 ([A-Z_]{1,24})')
-PRODUCT_SEND = re.compile(r'INFO naver_engine\.ad_product_send 상품 자료 전송: 가망 [0-9]{1,12} · (\S{1,16}) · (\S{1,32})')
-MONTHLY_COPY = re.compile(r'INFO naver_engine\.monthly_send 월간 숫자 사본: 가망 [0-9]{1,12} · .{1,400}')
-MONTHLY_TOP = re.compile(r'INFO naver_engine\.monthly_send 월간 상위 캠페인 비움: 가망 [0-9]{1,12} · .{1,400}')
+PRODUCT_SEND = re.compile(r'INFO naver_engine\.ad_product_send 상품 자료 전송: 가망 ' + POSSIBILITY
+    + r' · (\S{1,16}) · (\S{1,32})')
+MONTHLY_COPY = re.compile(r'INFO naver_engine\.monthly_send 월간 숫자 사본: 가망 ' + POSSIBILITY + r' · .{1,400}')
+MONTHLY_TOP = re.compile(r'INFO naver_engine\.monthly_send 월간 상위 캠페인 비움: 가망 ' + POSSIBILITY + r' · .{1,400}')
 LOGGER = re.compile(r'(DEBUG|INFO|WARNING|ERROR|CRITICAL) (\S{1,80})(?: |\Z)')
 # Exact logging.getLogger names of the pinned product. Any other name is folded into 'other' — never echoed.
 LOGGER_NAMES = frozenset(('naver_engine', 'naver_runtime', 'naver_runtime.scheduler', 'naver_engine.web',

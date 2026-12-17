@@ -211,6 +211,28 @@ class ProductTest(unittest.TestCase):
         self.assertEqual(logs['product_sends'], {'codes': {}, 'kinds': {}})
         self.assertEqual(logs['ignored_entries'], 2)
 
+    def test_possibility_numbers_are_read_up_to_the_engines_fifteen_digits_and_never_echoed(self):
+        # monthly_send.MAX_POSSIBILITY_ID = 999_999_999_999_999 · logged with %s (no sign · no leading zero)
+        counted = ('123456789012', '1234567890123', '999999999999999')
+        refused = ('1000000000000000', '0123', '-5')
+        lines = []
+        for number in counted + refused:
+            for kind in ('copy', 'withdraw'):
+                lines.append(line('INFO naver_engine.ad_product_send 상품 자료 전송: 가망 %s · %s · stored' % (number, kind)))
+            lines.append(line('INFO naver_engine.running_send 진행분 전송: 가망 %s · 2026-12 · stored' % number))
+            lines.append(line('INFO naver_engine.monthly_send 월간 숫자 전송: 가망 %s · 2026-11 · 7 · stored' % number))
+            lines.append(line('INFO naver_engine.monthly_send 월간 숫자 사본: 가망 %s · 2026-11 · x' % number))
+        result = run(Fake(err=lines))
+        logs = result['logs']
+        self.assertEqual(logs['product_sends'], {'codes': {'stored': 6}, 'kinds': {'copy': 3, 'withdraw': 3}})
+        self.assertEqual(logs['running_sends']['codes'], {'stored': 3})
+        self.assertEqual(logs['monthly_sends']['codes'], {'stored': 3})
+        self.assertEqual(logs['monthly_copies'], 3)
+        self.assertEqual(logs['ignored_entries'], 5 * len(refused))
+        body = json.dumps(result)
+        for number in counted + refused:
+            self.assertNotIn(number, body)
+
     def test_product_failure_lines_use_fixed_words(self):
         fake = Fake(err=[
             line('ERROR naver_runtime.scheduler 상품 자료 전송 실패: ProductTableMismatch'),
