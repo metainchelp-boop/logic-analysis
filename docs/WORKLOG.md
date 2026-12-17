@@ -30,7 +30,7 @@
   - 닫힌 `naver-image-preservation.yml` 은 파일을 그대로 두는 대신 GitHub 에서 작업을 꺼 둠(12/17 · 마지막 실행 11/02 · 다시 쓰려면 켜고 보호 칸을 붙인다).
   - (2차 참고 반영) 원격에서 도는 경로 검사 `[ -d … ] && [ ! -L … ]` 꼴도 앞 검사가 틀리면 멈추지 않는다 → `naver-backup-bundle.yml` 3줄 ·
     `naver-inspection-aggregate.yml` 5줄을 `|| exit 1` 로. 작업 설정 전체에서 이런 줄이 다시 생기지 않게 검사 추가
-    (`test_backup_bundle_workflow.BareAndListChecks` · 고치기 전 판이면 8줄을 짚고 실패).
+    (`test_backup_bundle_workflow.BareAndListChecks` · 지금 main 판이면 10줄을 짚고 실패).
   - 이 판은 작업 설정 파일만 바꿔 합쳐도 자동 배포가 돌지 않는다 → 보호 칸에 값을 옮긴 뒤 main 에서 대표 계정으로 배포를 한 번 손으로 돌려 보호 칸 값으로 성공하는지 본다.
 
 ## 2026-12-17 — 🔤 제안서 규칙 문장 2차 쉬운 말 [서버 문구 · AI 검사 한 줄 · 사실값 판본 무변경 · DB 무변경 · 화면 FE 짝 PR(장표 글자 판본 3) 함께] — 구현 · 배포 대기
