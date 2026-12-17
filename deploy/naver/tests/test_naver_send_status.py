@@ -34,9 +34,15 @@ def running(last='BUDGET', idle=0):
             '보낼 것 없음 %d · 직전 회차 %s' % (idle, last))
 
 
+def product(last='DONE', applied=0, idle=0):
+    return ('INFO naver_runtime.scheduler 상품 자료 현황: 반영 %d · 대기 1 · 광고주 없음 2 · 거절 0 · 보낼 것 없음 %d · '
+            '철회 완료 0 · 직전 회차 %s' % (applied, idle, last))
+
+
 def inspected(**overrides):
     value = dict(id=CID, image=D.IMAGE, running=True, paused=False, restarting=False, started_at=START,
-        restart_count=0, source=D.SOURCE, switch=[D.SWITCH + '=true', None])
+        restart_count=0, source=D.SOURCE, switch=[D.SWITCH + '=true', None],
+        product_switch=[D.PRODUCT_SWITCH + '=true', None])
     value.update(overrides)
     return json.dumps(value).encode()
 
@@ -165,6 +171,104 @@ class ProjectionTest(unittest.TestCase):
         self.assertEqual((logs['entries_inspected'], logs['first_at'], logs['monthly_status']['count']), (0, None, 0))
 
 
+class ProductTest(unittest.TestCase):
+    def test_product_status_and_sends_become_counts_only(self):
+        fake = Fake(err=[
+            line(product('BUDGET', applied=0, idle=5), tick(1)),
+            line(product('DONE', applied=7, idle=3), tick(2)),
+            line('INFO naver_engine.ad_product_send 상품 자료 전송: 가망 %s · copy · stored' % PID, tick(2, 1)),
+            line('INFO naver_engine.ad_product_send 상품 자료 전송: 가망 %s · copy · no-client' % PID, tick(2, 2)),
+            line('INFO naver_engine.ad_product_send 상품 자료 전송: 가망 %s · withdraw · status-422' % PID, tick(2, 3)),
+            line('INFO naver_engine.ad_product_send 상품 자료 전송: 가망 %s · move · %s' % (PID, CANARY), tick(2, 4)),
+            # a kind longer than the product's words is not this product's line — ignored, never echoed
+            line('INFO naver_engine.ad_product_send 상품 자료 전송: 가망 %s · %s · stored' % (PID, CANARY), tick(2, 5)),
+        ])
+        result = run(fake)
+        body = json.dumps(result, ensure_ascii=False)
+        self.assertNotIn(PID, body); self.assertNotIn(CANARY, body)
+        logs = result['logs']
+        status = logs['product_status']
+        self.assertEqual((status['count'], status['by_last']), (2, {'BUDGET': 1, 'DONE': 1}))
+        self.assertEqual(status['recent'][-1], dict(at=status['recent'][-1]['at'], applied=7, pending=1, no_client=2,
+                                                    rejected=0, idle=3, withdrawn=0, last='DONE'))
+        self.assertNotIn('month', status['recent'][0])
+        self.assertEqual(logs['product_sends'], {'codes': {'stored': 1, 'no-client': 1, 'status-4xx': 1, 'unrecognized': 1},
+                                                 'kinds': {'copy': 2, 'withdraw': 1, 'unrecognized': 1}})
+        self.assertEqual(logs['loggers'], {'INFO naver_runtime.scheduler': 2, 'INFO naver_engine.ad_product_send': 5})
+        self.assertEqual((logs['ignored_entries'], logs['running_status']['count'], logs['monthly_status']['count']),
+                         (1, 0, 0))
+
+    def test_product_unknown_last_code_and_month_shaped_lines_are_not_product(self):
+        fake = Fake(err=[
+            line(product('SOMETHING_NEW')),
+            # a product status with a month (an older or different template) is not this product's line
+            line('INFO naver_runtime.scheduler 상품 자료 현황: 2026-12 · 반영 1 · 대기 0 · 광고주 없음 0 · 거절 0 · '
+                 '보낼 것 없음 0 · 철회 완료 0 · 직전 회차 DONE'),
+            line('INFO naver_engine.ad_product_send 상품 자료 전송: 가망 %s · copy' % PID),
+        ])
+        logs = run(fake)['logs']
+        self.assertEqual(logs['product_status']['by_last'], {'unrecognized': 1})
+        self.assertEqual(logs['product_sends'], {'codes': {}, 'kinds': {}})
+        self.assertEqual(logs['ignored_entries'], 2)
+
+    def test_possibility_numbers_are_read_up_to_the_engines_fifteen_digits_and_never_echoed(self):
+        # monthly_send.MAX_POSSIBILITY_ID = 999_999_999_999_999 · logged with %s (no sign · no leading zero)
+        counted = ('123456789012', '1234567890123', '999999999999999')
+        refused = ('1000000000000000', '0123', '-5')
+        lines = []
+        for number in counted + refused:
+            for kind in ('copy', 'withdraw'):
+                lines.append(line('INFO naver_engine.ad_product_send 상품 자료 전송: 가망 %s · %s · stored' % (number, kind)))
+            lines.append(line('INFO naver_engine.running_send 진행분 전송: 가망 %s · 2026-12 · stored' % number))
+            lines.append(line('INFO naver_engine.monthly_send 월간 숫자 전송: 가망 %s · 2026-11 · 7 · stored' % number))
+            lines.append(line('INFO naver_engine.monthly_send 월간 숫자 사본: 가망 %s · 2026-11 · x' % number))
+        result = run(Fake(err=lines))
+        logs = result['logs']
+        self.assertEqual(logs['product_sends'], {'codes': {'stored': 6}, 'kinds': {'copy': 3, 'withdraw': 3}})
+        self.assertEqual(logs['running_sends']['codes'], {'stored': 3})
+        self.assertEqual(logs['monthly_sends']['codes'], {'stored': 3})
+        self.assertEqual(logs['monthly_copies'], 3)
+        self.assertEqual(logs['ignored_entries'], 5 * len(refused))
+        body = json.dumps(result)
+        for number in counted + refused:
+            self.assertNotIn(number, body)
+
+    def test_product_failure_lines_use_fixed_words(self):
+        fake = Fake(err=[
+            line('ERROR naver_runtime.scheduler 상품 자료 전송 실패: ProductTableMismatch'),
+            line('ERROR naver_runtime.scheduler 상품 자료 전송 실패: %s' % CANARY),
+            line('ERROR naver_runtime.scheduler 상품 자료 전송 중단: 전산이 키를 거절했습니다'),
+            line('ERROR naver_runtime.scheduler 상품 자료 전송 쉼: 전산이 상품 자료를 잇달아 거절했습니다'),
+            line('ERROR naver_runtime.scheduler 상품 자료 현황을 읽지 못했습니다: ProductLate'),
+            line('ERROR naver_engine.ad_product_send 상품 자료 전송 상태를 적지 못했습니다: ProductReceiptLost'),
+        ])
+        events = run(fake)['logs']['events']
+        self.assertEqual(events['product_failed']['kinds'], {'ProductTableMismatch': 1, 'unrecognized': 1})
+        self.assertEqual((events['product_auth_stop']['count'], events['product_reject_rest']['count']), (1, 1))
+        self.assertEqual(events['product_status_failed']['kinds'], {'ProductLate': 1})
+        self.assertEqual(events['product_record_failed']['kinds'], {'ProductReceiptLost': 1})
+        self.assertNotIn(CANARY, json.dumps(events))
+
+    def test_product_switch_word_is_separate_from_monthly(self):
+        for entries, word in (([D.PRODUCT_SWITCH + '=true'], 'on'), ([D.PRODUCT_SWITCH + '=false'], 'off'),
+                              ([], 'absent'), ([D.PRODUCT_SWITCH + '=' + CANARY], 'invalid'),
+                              ([D.PRODUCT_SWITCH + '=1', D.PRODUCT_SWITCH + '=1'], 'duplicate')):
+            result = run(Fake(states=[inspected(product_switch=[*entries, None])] * 2))
+            self.assertEqual((result['container']['product_switch'], result['container']['monthly_switch']), (word, 'on'))
+            self.assertNotIn(CANARY, json.dumps(result))
+        # a monthly entry in the product list (or the reverse) is refused, never reported under the other name
+        for state in (inspected(product_switch=[D.SWITCH + '=true', None]),
+                      inspected(switch=[D.PRODUCT_SWITCH + '=true', None]),
+                      inspected(product_switch=['true']), inspected(product_switch=None)):
+            result = run(Fake(states=[state]))
+            self.assertEqual((result['status'], result['error']), ('failed', 'container_unexpected'))
+
+    def test_product_switch_change_during_read_withholds_everything(self):
+        later = inspected(product_switch=[D.PRODUCT_SWITCH + '=false', None])
+        result = run(Fake(err=[line(product())], states=[inspected(), later]))
+        self.assertEqual((result['status'], result['error'], result['logs']), ('failed', 'container_changed', None))
+
+
 class ContainerTest(unittest.TestCase):
     def test_wrong_image_or_state_refused_without_logs(self):
         for state in (inspected(image='sha256:' + 'd' * 64), inspected(running=False), inspected(paused=True),
@@ -218,6 +322,8 @@ class ContainerTest(unittest.TestCase):
         self.assertEqual(inspect[5:9], ['inspect', '--type', 'container', '--format'])
         self.assertEqual(inspect[-1], CID)
         self.assertIn('{{if eq (index $p 0) "NAVER_ENGINE_MONTHLY_ENABLED"}}{{json $e}},{{end}}', inspect[9])
+        self.assertIn('"product_switch":[{{range $i, $e := .Config.Env}}{{$p := split $e "="}}'
+                      '{{if eq (index $p 0) "NAVER_ENGINE_PRODUCT_SPEND_ENABLED"}}{{json $e}},{{end}}{{end}}null]', inspect[9])
         self.assertNotIn('{{json .Config.Env}}', inspect[9])
         for argv in fake.calls:
             self.assertFalse(set(argv) & {'exec', 'run', 'stop', 'rm', 'restart', 'kill', 'cp'})
@@ -225,7 +331,8 @@ class ContainerTest(unittest.TestCase):
 
 class ReportTest(unittest.TestCase):
     def good(self):
-        return run(Fake(err=[line(monthly()), line(running())]))
+        return run(Fake(err=[line(monthly()), line(running()), line(product()),
+                             line('INFO naver_engine.ad_product_send 상품 자료 전송: 가망 1 · copy · stored')]))
 
     def test_validator_refuses_extra_or_leaky_fields(self):
         mutations = [
@@ -242,6 +349,15 @@ class ReportTest(unittest.TestCase):
             lambda r: r['container'].update(image_matches=False),
             lambda r: r.update(database_opened=True),
             lambda r: r['logs']['monthly_status']['by_last'].update(DONE=5),
+            lambda r: r['container'].update(product_switch='true'),
+            lambda r: r['container'].pop('product_switch'),
+            lambda r: r['logs'].pop('product_status'),
+            lambda r: r['logs']['product_status']['recent'][0].update(month='2026-12'),
+            lambda r: r['logs']['product_status']['recent'][0].update(possibility=PID),
+            lambda r: r['logs']['product_status']['by_last'].update(DONE=5),
+            lambda r: r['logs']['product_sends']['kinds'].update({CANARY: 1}),
+            lambda r: r['logs']['product_sends']['kinds'].update(copy=2),
+            lambda r: r['logs']['product_sends'].update(months={'2026-12': 1}),
         ]
         for mutate in mutations:
             value = self.good(); mutate(value)
