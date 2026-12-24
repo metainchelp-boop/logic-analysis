@@ -931,7 +931,7 @@ def get_keyword_ideas(seed: str, limit: int = 200) -> List[Dict]:
     return out
 
 
-def _searchad_post(uri: str, body: dict) -> dict:
+def _searchad_post(uri: str, body: dict, timeout: float = 10) -> dict:
     """검색광고 API POST 호출(서명 인증) — 실패 시 {} (호출측 폴백)."""
     if not SEARCHAD_API_KEY or not SEARCHAD_SECRET_KEY or not SEARCHAD_CUSTOMER_ID:
         return {}
@@ -944,7 +944,7 @@ def _searchad_post(uri: str, body: dict) -> dict:
             "X-Signature": _generate_searchad_signature(timestamp, "POST", uri),
             "Content-Type": "application/json",
         }
-        resp = requests.post(f"https://api.searchad.naver.com{uri}", json=body, headers=headers, timeout=10)
+        resp = requests.post(f"https://api.searchad.naver.com{uri}", json=body, headers=headers, timeout=timeout)
         if resp.status_code != 200:
             logger.warning(f"검색광고 API {uri} 응답 {resp.status_code}: {resp.text[:150]}")
             return {}
@@ -954,15 +954,50 @@ def _searchad_post(uri: str, body: dict) -> dict:
         return {}
 
 
+# 예상 실적은 입찰가를 다 받은 뒤 이 시간 안에서만 묻는다(제안서를 만드는 전산은 답을 30초까지 기다린다).
+BID_PERFORMANCE_WITHIN = 15
+BID_PERFORMANCE_TIMEOUT = 5
+
+
+def _bid_performance(kw: str, device: str, bids: List[int]) -> Dict[int, Dict]:
+    """입찰가마다 네이버가 알려 주는 한 달 예상 노출 · 클릭 · 광고비 — 광고시스템 콘솔 「월간 예상 실적」과 같은 출처.
+
+    {입찰가: {"clicks", "impressions", "cost"}}. 셋 다 0 이상의 정수인 줄만 담는다. 0 은 「클릭이 예상되지 않는다」는
+    값이라 남기고, 받지 못한 줄은 0 으로 채우지 않고 뺀다."""
+    if not bids:
+        return {}
+    data = _searchad_post("/estimate/performance/keyword", {"device": device, "key": kw, "bids": sorted(set(bids))},
+                          timeout=BID_PERFORMANCE_TIMEOUT)
+    rows = data.get("estimate") if isinstance(data, dict) else None
+    out = {}
+    for it in rows if isinstance(rows, list) else []:
+        if not isinstance(it, dict):
+            continue
+        values = {k: it.get(k) for k in ("clicks", "impressions", "cost")}
+        if type(it.get("bid")) is int and all(type(v) is int and v >= 0 for v in values.values()):
+            out[it["bid"]] = values
+    return out
+
+
+def bid_performance_known(data: Dict) -> bool:
+    """순위별 줄마다 예상 실적까지 받았는지 — 덜 받은 답은 오래 보관하지 않는다(main 의 1시간 캐시)."""
+    rows = [r for key in ("pc", "mobile") for r in (data or {}).get(key) or []]
+    return bool(rows) and all("cost" in r for r in rows)
+
+
 def get_bid_estimates(keyword: str) -> Dict:
     """파워링크 순위(1~5위)별 평균 노출 입찰가 + 최소 노출 입찰가 (건의 2026-07-22, 이예은).
 
     네이버 검색광고 공식 '입찰가 추정' API — 광고시스템 콘솔의 '예상 입찰가'와 같은 소스.
     검색량 조회와 동일 자격증명(검색 Open API 25,000 쿼터와 별개 시스템).
-    실패·데이터 없음 시 {} 반환 → 프론트는 신규 표를 렌더하지 않아 기존 화면과 동일(시안 B)."""
+    실패·데이터 없음 시 {} 반환 → 프론트는 신규 표를 렌더하지 않아 기존 화면과 동일(시안 B).
+
+    2026-12-25 가산: 순위별 줄에 그 입찰가의 한 달 예상 실적(clicks · impressions · cost)을 붙인다.
+    못 받으면 종전처럼 position · bid 만 있다."""
     kw = (keyword or "").strip().replace(" ", "")
     if not kw:
         return {}
+    started = time.monotonic()
     out = {"pc": [], "mobile": [], "minBid": {}}
     for device, key in (("PC", "pc"), ("MOBILE", "mobile")):
         data = _searchad_post(
@@ -993,6 +1028,14 @@ def get_bid_estimates(keyword: str) -> Dict:
 
     if not out["pc"] and not out["mobile"]:
         return {}  # 데이터 없음 — 신규 표 미표시(안전 폴백)
+
+    for device, key in (("PC", "pc"), ("MOBILE", "mobile")):
+        if time.monotonic() - started > BID_PERFORMANCE_WITHIN:
+            logger.warning("입찰가 조회가 오래 걸려 예상 실적은 건너뜁니다")
+            break
+        found = _bid_performance(kw, device, [r["bid"] for r in out[key]])
+        for row in out[key]:
+            row.update(found.get(row["bid"], {}))
     return out
 
 
