@@ -104,6 +104,8 @@ def effective_env(commit, files=()):
                 'NAVER_ENGINE_SOCKET': '/run/naver-engine/engine.sock'})
     if any('naver-saved-exports' in f for f in files):
         env['NAVER_ENGINE_PRODUCT_EXPORT_FILE'] = '/var/lib/naver-product-source/bundle.json'
+    for name, value in (config().get('extra_switches') or {}).items():
+        env['NAVER_ENGINE_%s_ENABLED' % name.upper()] = str(value).lower()
     env.update((config().get('env_by_commit') or {}).get(commit or '', {}))
     return env
 
@@ -165,6 +167,8 @@ def create_container(state, project, files):
     identity = new_id(state, 'container')
     commit = image_commit(state, image)
     env = effective_env(commit, files) if project == 'naver-engine' else {'TZ': 'Asia/Seoul', 'NAVER_AUTO_WEB': 'on'}
+    if project == 'naver-engine':  # 준비가 끝난 뒤(멈춘 동안) runtime.env 가 바뀐 상황의 대역
+        env.update((config().get('env_at_create') or {}).get(commit or '', {}))
     shape = compose_config(project, files)['services'][project]
     state['containers'][identity] = {
         'project': project, 'image': image, 'running': False, 'pid': 0, 'started': '0001-01-01T00:00:00Z',
@@ -415,6 +419,13 @@ def docker(args):
                      'issue_alerts'):
             switches[name] = env.get('NAVER_ENGINE_%s_ENABLED' % name.upper(), 'false').strip().lower() in ('true', 'on', '1')
         switches.update(config().get('extra_switches') or {})
+        # 판마다 아는 선택 스위치가 다른 상황: 그 판의 이미지가 아는 이름만, 넘겨받은 환경에서 읽어 낸다(모르는 이름은 무시).
+        commit = image_commit(state, args[-6])
+        if commit in (config().get('check_exit') or {}):
+            sys.stderr.write('config error\n')
+            sys.exit(config()['check_exit'][commit])
+        for name in (config().get('optional_by_commit') or {}).get(commit or '', ()):
+            switches[name] = env.get('NAVER_ENGINE_%s_ENABLED' % name.upper(), 'false').strip().lower() in ('true', 'on', '1')
         if config().get('check_stderr'):
             sys.stderr.write(config()['check_stderr'] + '\n')
         print(json.dumps({'command': 'check-config', 'configuration': 'valid', 'switches': switches,

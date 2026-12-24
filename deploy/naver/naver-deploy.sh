@@ -363,6 +363,8 @@ SWITCHES = ('sync', 'links', 'morning', 'alerts', 'metrics', 'inventory', 'execu
 # 열 때만 덧붙임 표 넷을 만든다) — monthly 와 같은 규칙(일반 deploy 는 그대로 · 이관은 꺼진 채에서만).
 # spend_window = 쇼핑 상품·키워드 90일 자료 모으기(NAVER_ENGINE_SPEND_WINDOW_ENABLED · 전제 sync+links+inventory · monthly 와 무관 ·
 # 저장 판 23 그대로 · 켠 채 쓰기 저장소를 열 때만 덧붙임 표 둘을 만든다) — monthly 와 같은 규칙(일반 deploy 는 그대로 · 이관은 꺼진 채에서만).
+# 일반 deploy 도 한 가지는 막는다: 지금 도는 판이 모르던(= 이번 판에서 처음 생긴) 선택 스위치가 이미 켜져 있으면 멈추기 전에
+# 거부한다(NEW_SWITCH_ON). 옛 판은 모르는 이름을 조용히 무시하므로, 미리 적혀 있던 값이 배포와 함께 켜지는 일을 막는다.
 OFF_SWITCHES = ('reconcile_writes', 'monthly', 'product_spend', 'spend_window')
 ENV_NAME = re.compile(r'[A-Z][A-Z0-9_]{0,63}\Z')
 RESERVED_ENV = {'PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR', 'SHELL', 'USER'}
@@ -402,6 +404,20 @@ def env_switches():
     if not isinstance(rows, list) or len(rows) != 1:
         fail('FLAGS: 컨테이너 정보 형식 오류')
     print(canonical(switches_from_env(env_to_map(((rows[0].get('Config') or {}).get('Env'))))))
+
+
+def env_optional_check(expected):
+    """시작 직전 새 컨테이너의 선택 스위치가 check-config 때와 같은지 본다(이름만 말하고 값은 출력하지 않는다)."""
+    rows = json.load(sys.stdin)
+    if not isinstance(rows, list) or len(rows) != 1:
+        fail('컨테이너 정보 형식 오류')
+    values = (rows[0].get('Config') or {}).get('Env')
+    for pair in expected.split(',') if expected else ():
+        name, sep, value = pair.partition('=')
+        if name not in OFF_SWITCHES or not sep or value not in ('true', 'false'):
+            fail('선택 스위치 기록 형식 오류')
+        if env_flag(values, 'NAVER_ENGINE_%s_ENABLED' % name.upper()) != value:
+            fail('%s 스위치가 준비할 때와 다릅니다' % name)
 
 
 def container_mounts():
@@ -458,11 +474,11 @@ def shape_diff(old, new):
         fail('CONFIG_SHAPE_CHANGED: ' + ', '.join(sorted(set(problems))))
 
 
-def check_config_run(image, private_log, optional_rule='any'):
+def check_config_run(image, private_log, optional_rule='any', running_image=''):
     """새 이미지로 check-config 를 운영 data·socket·backup·tunnel mount 없이 돌린다.
-    환경 값은 docker 클라이언트 환경으로만 넘기고(-e 이름), 명령줄·로그에 값이 남지 않는다."""
-    if not re.fullmatch(r'sha256:[0-9a-f]{64}', image):
-        fail('CHECK_CONFIG: 이미지 ID 형식 오류')
+    환경 값은 docker 클라이언트 환경으로만 넘기고(-e 이름), 명령줄·로그에 값이 남지 않는다.
+    optional_rule: any = 선택 스위치는 값과 무관 · off = 모두 꺼져 있어야 함(이관) ·
+    new-off = 지금 도는 판(running_image)이 모르는 선택 스위치는 꺼져 있어야 함(일반 deploy). 둘째 줄에 선택 스위치를 낸다."""
     data = json.load(sys.stdin)
     service = ((data.get('services') or {}).get('naver-engine')) if isinstance(data, dict) else None
     if not isinstance(service, dict):
@@ -470,6 +486,29 @@ def check_config_run(image, private_log, optional_rule='any'):
     environment = service.get('environment') or {}
     if isinstance(environment, list):
         environment = env_to_map(environment)
+    switches = check_config_switches(image, environment, private_log)
+    present = [name for name in OFF_SWITCHES if name in switches]
+    on = [name for name in present if switches[name]]
+    if optional_rule == 'off' and on:
+        fail('CHECK_CONFIG: 결과가 예상과 다릅니다')
+    if optional_rule == 'new-off' and on:
+        # 같은 환경으로 지금 도는 판에도 물어 이름을 아는지 본다. 답을 얻지 못하면 통과시키지 않는다 —
+        # 이 환경으로 옛 판이 뜨지 못한다는 뜻이라 실패했을 때 되돌릴 수도 없다.
+        try:
+            known = check_config_switches(running_image, environment, private_log)
+        except Refuse:
+            fail('NEW_SWITCH_ON: 켜진 선택 스위치(%s)를 지금 판이 아는지 확인하지 못했습니다' % ','.join(on))
+        fresh = [name for name in on if name not in known]
+        if fresh:
+            fail('NEW_SWITCH_ON: 이번 판에서 처음 생긴 스위치(%s)가 이미 켜져 있습니다. 끈 뒤 다시 배포합니다' % ','.join(fresh))
+    print(canonical(switches))
+    if optional_rule == 'new-off':
+        print(','.join('%s=%s' % (name, 'true' if switches[name] else 'false') for name in present))
+
+
+def check_config_switches(image, environment, private_log):
+    if not re.fullmatch(r'sha256:[0-9a-f]{64}', image):
+        fail('CHECK_CONFIG: 이미지 ID 형식 오류')
     argv = ['docker', 'run', '--rm', '--network', 'none', '--read-only', '--user', '10001:10001',
             '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true', '--pids-limit', '64',
             '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777', '--tmpfs', CHECK_DATA_TMPFS,
@@ -500,11 +539,9 @@ def check_config_run(image, private_log, optional_rule='any'):
             or value.get('storage_opened') is not False or value.get('network_performed') is not False
             or not isinstance(switches, dict) or not set(SWITCHES) <= set(switches)
             or not set(switches) <= set(SWITCHES) | set(OFF_SWITCHES)
-            or any(type(switches[name]) is not bool for name in OFF_SWITCHES if name in switches)
-            or (optional_rule == 'off' and any(switches[name] is not False for name in OFF_SWITCHES if name in switches))
             or any(type(v) is not bool for v in switches.values())):
         fail('CHECK_CONFIG: 결과가 예상과 다릅니다')
-    print(canonical(switches))
+    return switches
 
 
 def state_write(path, *pairs):
@@ -3261,7 +3298,7 @@ COMMANDS = {'unit-parse': unit_parse, 'override-check': override_check, 'subst':
             'prune-history': prune_history, 'db-files': db_files, 'same-size': same_size,
             'backup-prune': backup_prune, 'sha': sha, 'tree-sha': tree_sha, 'result-json': result_json,
             'inspect': inspect, 'verify-copy': verify_copy, 'partial-prune': partial_prune,
-            'disk-budget': disk_budget, 'image-sizes': image_sizes, 'cleanup-plan': cleanup_plan, 'disk-usage': disk_usage, 'cleanup': cleanup, 'env-switches': env_switches, 'container-mounts': container_mounts,
+            'disk-budget': disk_budget, 'image-sizes': image_sizes, 'cleanup-plan': cleanup_plan, 'disk-usage': disk_usage, 'cleanup': cleanup, 'env-switches': env_switches, 'env-optional-check': env_optional_check, 'container-mounts': container_mounts,
             'cleanup-artifacts-plan': lambda: cleanup_plan(artifacts_only=True),
             'cleanup-artifacts': lambda expected: cleanup(expected, None, artifacts_only=True),
             'compose-shape': compose_shape, 'shape-diff': shape_diff, 'check-config-run': check_config_run,
@@ -3830,7 +3867,7 @@ main_cleanup_artifacts() {
 main_deploy() {
   local tar_path cur cur_r companion name info id user src label unit
   local rel_new rel_cur run_dir stamp sum_runtime sum_tmpfiles sum_tunnel sum_nginx size files f
-  local override cid new_switches shape_old shape_new build_need docker_root
+  local override cid new_switches new_optional shape_old shape_new build_need docker_root
   NEW=${1:-}
   tar_path=${2:-}
   printf '%s' "$NEW" | grep -Eq '^[0-9a-f]{40}$' || { NEW=''; die BAD_INPUT "커밋은 40자리 소문자 16진수여야 합니다"; }
@@ -4022,14 +4059,23 @@ EOF
   # 새 이미지로 check-config: 운영 data·socket·backup·tunnel mount 없음, 네트워크 없음, 읽기 전용, 10001.
   # 환경은 새 compose 설정의 유효 environment(runtime.env 포함)를 값 노출 없이 넘긴다.
   compose_args engine "$rel_new" "$companion"
-  new_switches=$(dk "${CARGS[@]}" config --format json 2>>"$CMD_LOG" | py check-config-run "$NEW_ENGINE_IMAGE" "$CMD_LOG") \
-    || die CHECK_CONFIG "$new_switches"
+  # 지금 판이 모르던 선택 스위치가 이미 켜져 있으면 여기서 거부한다(아직 아무것도 멈추지 않았다).
+  new_switches=$(dk "${CARGS[@]}" config --format json 2>>"$CMD_LOG" \
+    | py check-config-run "$NEW_ENGINE_IMAGE" "$CMD_LOG" new-off "$PREV_ENGINE_IMAGE") \
+    || case $new_switches in
+         NEW_SWITCH_ON:*) die NEW_SWITCH_ON "$new_switches" ;;
+         *) die CHECK_CONFIG "$new_switches" ;;
+       esac
+  new_optional=${new_switches#*$'\n'}
+  [ "$new_optional" != "$new_switches" ] || new_optional=''
+  new_switches=${new_switches%%$'\n'*}
   case ",$new_switches," in
     *,execution=false,*) ;;
     *) die EXECUTION_ENABLED "새 판의 execution 스위치가 false 가 아닙니다" ;;
   esac
   [ "$new_switches" = "$CUR_SWITCHES" ] || die FLAGS_CHANGED "새 판 스위치($new_switches)가 현재($CUR_SWITCHES)와 다릅니다"
   log "check-config(격리): 스위치 현재와 동일 $new_switches"
+  log "check-config(격리): 선택 스위치 ${new_optional:-없음}"
 
   # 디스크(빌드 뒤 다시): DB 사본 공간(DB 합 + 256MiB, 직전 사본은 남긴 채) 이 없으면 멈추기 전에 거부.
   info=$(py db-files "$R$DATA_DIR") || die DB_FILES "$info"
@@ -4102,6 +4148,7 @@ EOF
   [ "$C_IMAGE" = "$NEW_ENGINE_IMAGE" ] && [ "$C_RUNNING" = false ] || die SWITCH "새 engine 컨테이너 상태 이상"
   [ "$C_MOUNTS" = "$PREV_ENGINE_MOUNTS" ] || die MOUNTS_CHANGED "새 engine 컨테이너 mount 가 직전과 다릅니다"
   [ "$C_SWITCHES" = "$CUR_SWITCHES" ] || die FLAGS_CHANGED "새 engine 컨테이너 스위치가 직전과 다릅니다"
+  info=$(dk inspect "$C_ID" | py env-optional-check "$new_optional") || die FLAGS_CHANGED "새 engine 컨테이너: $info"
   read_container naver-relay || die SWITCH "새 relay 컨테이너 확인 실패"
   [ "$C_IMAGE" = "$NEW_RELAY_IMAGE" ] && [ "$C_RUNNING" = false ] || die SWITCH "새 relay 컨테이너 상태 이상"
   [ "$C_MOUNTS" = "$PREV_RELAY_MOUNTS" ] || die MOUNTS_CHANGED "새 relay 컨테이너 mount 가 직전과 다릅니다"
