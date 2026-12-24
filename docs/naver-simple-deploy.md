@@ -144,7 +144,9 @@
    - **격리된 `check-config`**: 새 이미지를 `docker run --network none --read-only --user 10001:10001 --cap-drop ALL` 로,
      운영 data·socket·backup·tunnel mount 없이(데이터 경로는 빈 tmpfs) 실행한다. 환경은 새 compose 설정의 유효 environment
      (runtime.env 포함)를 `-e 이름` 으로만 넘겨 값이 명령줄·로그에 남지 않는다. 새 판 스위치가 **지금 판과 하나라도 다르면 거부**(`FLAGS_CHANGED`),
-     `execution=false` 단언
+     `execution=false` 단언. **지금 판이 모르던 선택 스위치가 이미 켜져 있으면 거부**(`NEW_SWITCH_ON`) — 켜진 선택 스위치가 있을 때만
+     같은 환경으로 지금 판의 check-config 도 한 번 돌려 이름을 아는지 본다(답을 얻지 못해도 거부). 시작 직전 새 컨테이너에서
+     선택 스위치가 준비할 때와 같은지 다시 본다(`FLAGS_CHANGED` → 직전 판 복원)
 7. DB 복사 공간 확인 → relay 정지 → engine 정지(둘 다 MainPID 0·컨테이너 PID 0 확인)
 8. 엔진이 멈춘 상태에서만 `engine.db*` 파일 복사(`/var/backups/metainc/naver-deploy-db`, **보관 1벌**). sqlite 로 열지 않는다.
    새 사본은 `<시각>-<커밋>.partial` 에 만들고 원본과 **크기·sha256** 이 같고 fsync 가 끝난 뒤에만 이름을 바꾼 다음 **직전 사본을 지운다**.
@@ -374,7 +376,8 @@ helper 해시는 두 항목이 같은 값을 쓴다(파일 하나). 엄격 v2 re
 3. `migrate-prepare` → `migrate-rehearse` → `migrate-plan` → `migrate-deploy`(`migration_id=22-23-reconcile-v1`,
    확인 문구 `MIGRATE_NAVER_SCHEMA_22_TO_23_ADDITIVE`). 대상(to_commit)은 통합본 7cfb4be(PR39 12260db + PR40 잔액 갱신 + PR41 당근 대조,
    새 표 11개·자동 색인 12개), nginx 단계 product_commit 도 같은 커밋이다(nginx 두 파일은 12260db 와 바이트 동일). 12260db 는 새 스위치 `reconcile_writes` 를 낸다. 이관 모드는 그 스위치가
-   **꺼져 있을 때만** check-config 를 통과시킨다(켜져 있으면 `CHECK_CONFIG`). 일반 deploy 는 값과 무관하게 받는다.
+   **꺼져 있을 때만** check-config 를 통과시킨다(켜져 있으면 `CHECK_CONFIG`). 일반 deploy 는 값과 무관하게 받는다
+   (지금 판이 모르던 이름만 꺼져 있어야 한다 — 6번의 `NEW_SWITCH_ON`).
 4. `nginx-plan` → `nginx-apply`(아래). 업로드는 5에서 대표가 `reconcile_writes` 를 켤 때까지 엔진이 403 이다.
 5. 대표가 런타임 환경에서 `NAVER_ENGINE_RECONCILE_WRITES_ENABLED=true` 로 켠다(이 장치의 범위 밖).
 
@@ -419,3 +422,15 @@ nginx 되돌림(설정 파일 복원)은 DB 와 무관하게 끝난다. 자체 p
   이관 모드(`migrate-*`)는 꺼져 있을 때만.
 - 켜는 법: `monthly` 와 같다. 꺼진 채 배포가 끝난 뒤 대표가 서버 runtime.env 에 `NAVER_ENGINE_PRODUCT_SPEND_ENABLED=true` 한 줄을 넣고
   (이 장치의 범위 밖), **새 제품 커밋을 `deploy`** 한다(같은 커밋은 `ALREADY_RUNNING`).
+
+### 9.4 새 선택 스위치 `spend_window`(쇼핑 상품·키워드 90일 자료 모으기)
+
+- 제품 `naver_runtime/config.py` 의 `spend_window`(`NAVER_ENGINE_SPEND_WINDOW_ENABLED`)도 **선택 스위치**다(`OFF_SWITCHES`) —
+  제품 `ac6fde3` 이 든 판부터 check-config 가 이 이름을 낸다. 이 이름이 허용 목록에 없으면 스위치가 꺼져 있어도 그 판의 `deploy` 는
+  `CHECK_CONFIG` 로 시작 전에 거부된다. 비교 문자열(유효 스위치 10개)에는 넣지 않는다 — 넣으면 켜는 배포와 끄는 배포가 `FLAGS_CHANGED` 로 거절된다.
+- 전제는 `sync` · `links` · `inventory`(없이 켜면 제품 check-config 가 설정 오류로 거절한다). `monthly` · `product_spend` 와는 무관하다.
+  저장 판 번호는 23 그대로이고, 켠 채 쓰기 저장소를 열 때만 덧붙임 표 둘을 만든다 — 그래서 규칙은 `monthly` 와 같다: 일반 `deploy` 는
+  runtime.env 값 그대로(꺼짐 · 켜짐 모두), 이관 모드(`migrate-*`)는 꺼져 있을 때만.
+- **이 이름을 처음 내는 판은 꺼진 채로만 올라간다**(`NEW_SWITCH_ON`). 앞 판은 이 이름을 몰라 runtime.env 에 `true` 가 미리 적혀 있어도
+  아무 표시가 없고, 그대로 올리면 배포와 함께 켜진다. 배포 로그의 `check-config(격리): 선택 스위치 …` 줄에 `spend_window=false` 가 나온다.
+- 켜고 끄는 법 · 한 주 재기 · 바로 끄는 선은 제품 저장소 `docs/naver-engine-deployment.md` 14절이 원본이다. 켜는 일은 대표 승인을 따로 받는다.

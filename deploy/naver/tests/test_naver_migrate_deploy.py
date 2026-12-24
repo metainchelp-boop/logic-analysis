@@ -781,6 +781,14 @@ class Migrate2223Test(unittest.TestCase):
         self.assertIn('CHECK_CONFIG', done.stdout.decode())
         self.assertEqual(self.host.meta_schema(), '22')
 
+    def test_22_23_requires_spend_window_off(self):
+        plan = self.host.ready()
+        self.host.set(extra_switches={'monthly': False, 'product_spend': False, 'spend_window': True})
+        done = self.host.migrate(plan)
+        self.assertEqual(done.returncode, 10)
+        self.assertIn('CHECK_CONFIG', done.stdout.decode())
+        self.assertEqual(self.host.meta_schema(), '22')
+
     def test_22_23_refused_when_running_schema_is_21(self):
         self.host.set(product_by_commit={C0: self.host.v2122_old, C1: self.host.v22})
         done = self.host.prepare()
@@ -826,6 +834,89 @@ class SwitchAndBackupLayoutTest(unittest.TestCase):
         done = self.host.deploy(C1)
         self.assertEqual(done.returncode, 10)
         self.assertIn('CHECK_CONFIG', done.stdout.decode())
+
+    def test_spend_window_switch_is_accepted_by_plain_deploy_off_and_on(self):
+        # 켜는 배포(꺼짐 → 켜짐)와 끄는 배포(켜짐 → 꺼짐)가 모두 지나간다(비교 문자열에 넣지 않은 까닭).
+        for commit, value in ((C1, False), ('2' * 40, True), ('3' * 40, False)):
+            self.host.set(extra_switches={'reconcile_writes': False, 'monthly': True, 'product_spend': True,
+                                          'spend_window': value})
+            done = self.host.deploy(commit)
+            self.assertEqual(done.returncode, 0, done.stdout.decode()[-3000:])
+
+    def test_spend_window_switch_does_not_need_monthly(self):
+        self.host.set(extra_switches={'monthly': False, 'product_spend': False, 'spend_window': True})
+        done = self.host.deploy(C1)
+        self.assertEqual(done.returncode, 0, done.stdout.decode()[-3000:])
+
+    def test_spend_window_switch_must_be_a_boolean(self):
+        self.host.set(extra_switches={'monthly': True, 'spend_window': 0})
+        done = self.host.deploy(C1)
+        self.assertEqual(done.returncode, 10)
+        self.assertIn('CHECK_CONFIG', done.stdout.decode())
+
+    # ── 이번 판에서 처음 생긴 선택 스위치는 꺼진 채로만 올라간다(옛 판은 모르는 이름을 조용히 무시한다) ──
+    KNOWS = {C0: ['monthly'], C1: ['monthly', 'spend_window'], '2' * 40: ['monthly', 'spend_window']}
+
+    def runtime(self, *lines):
+        body = self.host.read('/etc/metainc/naver-engine/runtime.env')
+        self.host.file('/etc/metainc/naver-engine/runtime.env', body + ''.join(line + '\n' for line in lines), 0o600)
+
+    def stops(self):
+        return [c for c in self.host.calls() if c[:2] == ['systemctl', 'stop']]
+
+    def test_switch_new_in_this_version_must_be_off(self):
+        self.host.set(optional_by_commit=self.KNOWS)
+        self.runtime('NAVER_ENGINE_MONTHLY_ENABLED=true', 'NAVER_ENGINE_SPEND_WINDOW_ENABLED=true')
+        self.host.clear_calls()
+        done = self.host.deploy(C1)
+        self.assertEqual(done.returncode, 10, done.stdout.decode()[-3000:])
+        self.assertEqual(result_of(done)['reason'], 'NEW_SWITCH_ON')
+        self.assertIn('spend_window', done.stdout.decode())
+        self.assertNotIn('처음 생긴 스위치(monthly', done.stdout.decode())
+        self.assertEqual(self.stops(), [])  # 멈추기 전에 거부
+
+    def test_switch_new_in_this_version_is_deployed_when_unset_or_off(self):
+        self.host.set(optional_by_commit=self.KNOWS)
+        self.runtime('NAVER_ENGINE_MONTHLY_ENABLED=true')
+        done = self.host.deploy(C1)
+        self.assertEqual(done.returncode, 0, done.stdout.decode()[-3000:])
+        self.assertIn('선택 스위치 monthly=true,spend_window=false', done.stdout.decode())
+        self.runtime('NAVER_ENGINE_SPEND_WINDOW_ENABLED=false')
+        done = self.host.deploy('2' * 40)
+        self.assertEqual(done.returncode, 0, done.stdout.decode()[-3000:])
+
+    def test_switch_the_running_version_knows_may_be_turned_on(self):
+        self.host.set(optional_by_commit=self.KNOWS)
+        done = self.host.deploy(C1)
+        self.assertEqual(done.returncode, 0, done.stdout.decode()[-3000:])
+        self.runtime('NAVER_ENGINE_SPEND_WINDOW_ENABLED=true')
+        done = self.host.deploy('2' * 40)
+        self.assertEqual(done.returncode, 0, done.stdout.decode()[-3000:])
+        self.assertIn('spend_window=true', done.stdout.decode())
+
+    def test_switch_on_is_refused_when_the_running_version_does_not_answer(self):
+        self.runtime('NAVER_ENGINE_MONTHLY_ENABLED=true')
+        for answer in ({'check_exit': {C0: 2}}, {'check_output': {C0: '[]'}}, {'check_output': {C0: ''}}):
+            with self.subTest(answer=answer):
+                self.host.set(**{'optional_by_commit': self.KNOWS, 'check_exit': {}, 'check_output': {}, **answer})
+                self.host.clear_calls()
+                done = self.host.deploy(C1)
+                self.assertEqual(done.returncode, 10, done.stdout.decode()[-3000:])
+                self.assertEqual(result_of(done)['reason'], 'NEW_SWITCH_ON')
+                self.assertEqual(self.stops(), [])
+
+    def test_check_config_that_answers_with_something_else_is_refused(self):
+        self.host.set(check_output={C1: '[]'})
+        done = self.host.deploy(C1)
+        self.assertEqual((done.returncode, result_of(done)['reason']), (10, 'CHECK_CONFIG'))
+
+    def test_switch_turned_on_while_stopped_is_restored(self):
+        self.host.set(optional_by_commit=self.KNOWS,
+                      env_at_create={C1: {'NAVER_ENGINE_SPEND_WINDOW_ENABLED': 'true'}})
+        done = self.host.deploy(C1)
+        self.assertEqual(done.returncode, 2, done.stdout.decode()[-3000:])
+        self.assertEqual((result_of(done)['status'], result_of(done)['reason']), ('DEPLOY_FAILED_RESTORED', 'FLAGS_CHANGED'))
+        self.assertFalse([c for c in self.host.calls() if c[:2] == ['docker', 'run'] and 'NAVER_ENGINE_SPEND_WINDOW_ENABLED=true' in c])
 
     def test_monthly_switch_must_be_a_boolean(self):
         self.host.set(extra_switches={'monthly': 'true'})
