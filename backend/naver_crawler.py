@@ -957,32 +957,47 @@ def _searchad_post(uri: str, body: dict, timeout: float = 10) -> dict:
 # 예상 실적은 입찰가를 다 받은 뒤 이 시간 안에서만 묻는다(제안서를 만드는 전산은 답을 30초까지 기다린다).
 BID_PERFORMANCE_WITHIN = 15
 BID_PERFORMANCE_TIMEOUT = 5
+BID_PERFORMANCE_MAX = 10 ** 12  # 전산이 받는 한도 — 이보다 크면 깨진 값이다
 
 
 def _bid_performance(kw: str, device: str, bids: List[int]) -> Dict[int, Dict]:
     """입찰가마다 네이버가 알려 주는 한 달 예상 노출 · 클릭 · 광고비 — 광고시스템 콘솔 「월간 예상 실적」과 같은 출처.
 
     {입찰가: {"clicks", "impressions", "cost"}}. 셋 다 0 이상의 정수인 줄만 담는다. 0 은 「클릭이 예상되지 않는다」는
-    값이라 남기고, 받지 못한 줄은 0 으로 채우지 않고 뺀다."""
+    값이라 남기고, 받지 못한 줄은 0 으로 채우지 않고 뺀다. 답이 다른 키워드 · 기기의 것이거나, 같은 입찰가에 서로 다른
+    값이 오거나, 클릭과 광고비 중 한쪽만 0 이면 믿을 수 없어 받지 못한 것으로 본다."""
     if not bids:
         return {}
     data = _searchad_post("/estimate/performance/keyword", {"device": device, "key": kw, "bids": sorted(set(bids))},
                           timeout=BID_PERFORMANCE_TIMEOUT)
-    rows = data.get("estimate") if isinstance(data, dict) else None
-    out = {}
+    if not isinstance(data, dict):
+        return {}
+    same = lambda text: "".join(str(text).split()).casefold()
+    if any(data.get(k) is not None and same(data[k]) != same(asked) for k, asked in (("keyword", kw), ("device", device))):
+        logger.warning("예상 실적 답이 물어본 키워드 · 기기와 달라 쓰지 않습니다")
+        return {}
+    rows = data.get("estimate")
+    out, clashed = {}, set()
     for it in rows if isinstance(rows, list) else []:
         if not isinstance(it, dict):
             continue
+        bid = it.get("bid")
         values = {k: it.get(k) for k in ("clicks", "impressions", "cost")}
-        if type(it.get("bid")) is int and all(type(v) is int and v >= 0 for v in values.values()):
-            out[it["bid"]] = values
-    return out
+        if type(bid) is not int or not all(type(v) is int and 0 <= v <= BID_PERFORMANCE_MAX for v in values.values()):
+            continue
+        if (values["clicks"] == 0) != (values["cost"] == 0):
+            continue
+        if out.setdefault(bid, values) != values:
+            clashed.add(bid)
+    return {bid: values for bid, values in out.items() if bid not in clashed}
 
 
 def bid_performance_known(data: Dict) -> bool:
-    """순위별 줄마다 예상 실적까지 받았는지 — 덜 받은 답은 오래 보관하지 않는다(main 의 1시간 캐시)."""
-    rows = [r for key in ("pc", "mobile") for r in (data or {}).get(key) or []]
-    return bool(rows) and all("cost" in r for r in rows)
+    """PC · 모바일 모두 순위별 줄을 받고 줄마다 예상 실적까지 받았는지 — 덜 받은 답은 오래 보관하지 않는다(main 의 1시간 캐시).
+
+    한 기기의 줄이 아예 없으면 조회가 실패한 것인지 자료가 없는 것인지 알 수 없어, 덜 받은 것으로 본다."""
+    sides = [(data or {}).get(key) or [] for key in ("pc", "mobile")]
+    return all(rows and all("cost" in r for r in rows) for rows in sides)
 
 
 def get_bid_estimates(keyword: str) -> Dict:

@@ -95,11 +95,40 @@ class BidPerformanceTests(unittest.TestCase):
         for row in broken:
             out = read(FakeNaver(lambda body, r=row: {"estimate": [r]}))
             self.assertEqual(out["pc"][0], {"position": 1, "bid": 900}, row)
+        # 클릭과 광고비 중 한쪽만 0 이거나, 전산이 받는 한도를 넘으면 깨진 값이다.
+        for row in (dict(good, cost=0), dict(good, clicks=0), dict(good, cost=10 ** 12 + 1), dict(good, impressions=10 ** 12 + 1)):
+            out = read(FakeNaver(lambda body, r=row: {"estimate": [r]}))
+            self.assertEqual(out["pc"][0], {"position": 1, "bid": 900}, row)
+        self.assertEqual(read(FakeNaver(lambda body: {"estimate": [dict(good, cost=10 ** 12)]}))["pc"][0]["cost"], 10 ** 12)
         # 한쪽 기기만 받았으면 받은 쪽에만 붙고, 다 받은 것으로 보지 않는다.
         half = read(FakeNaver(lambda body: {"estimate": [estimate(b) for b in body["bids"]]} if body["device"] == "PC" else {}))
         self.assertIn("cost", half["pc"][0])
         self.assertNotIn("cost", half["mobile"][0])
         self.assertFalse(nc.bid_performance_known(half))
+
+    def test_answers_for_another_question_are_not_used(self):
+        rows = lambda body: [estimate(b) for b in body["bids"]]
+        for wrong in ({"keyword": "다른낱말"}, {"device": "TABLET"}, {"keyword": 5}):
+            out = read(FakeNaver(lambda body, w=wrong: {"device": body["device"], "keyword": body["key"], "estimate": rows(body), **w}))
+            self.assertNotIn("cost", out["pc"][0], wrong)
+        # 띄어쓰기 · 대소문자만 다르거나, 답에 그 칸이 없으면 그대로 쓴다.
+        for same in ({"keyword": "TV 거치대"}, {"device": "pc"}, {"keyword": None}, {"device": None}):
+            out = read(FakeNaver(lambda body, s=same: {"keyword": body["key"], "estimate": rows(body), **s}), "tv거치대")
+            self.assertIn("cost", out["pc"][0], same)
+
+    def test_conflicting_rows_for_one_bid_are_dropped(self):
+        def answer(body):
+            return {"estimate": [estimate(b) for b in body["bids"]] + [estimate(900), dict(estimate(700), cost=1)]}
+        out = read(FakeNaver(answer))
+        self.assertIn("cost", out["pc"][0])                                     # 똑같은 줄이 두 번 온 것은 괜찮다
+        self.assertEqual(out["pc"][1], {"position": 2, "bid": 700})              # 값이 다르면 어느 쪽도 쓰지 않는다
+        self.assertFalse(nc.bid_performance_known(out))
+
+    def test_one_device_failing_is_not_a_full_answer(self):
+        half = {"pc": [dict(estimate(900), position=1)], "mobile": [], "minBid": {}}
+        self.assertFalse(nc.bid_performance_known(half))
+        self.assertFalse(nc.bid_performance_known({"pc": [], "mobile": half["pc"]}))
+        self.assertTrue(nc.bid_performance_known({"pc": half["pc"], "mobile": half["pc"]}))
 
     def test_slow_bids_skip_the_extra_question(self):
         clock = iter([0, 15.1, 15.2])
@@ -145,7 +174,8 @@ class CacheTests(unittest.TestCase):
             return self.space["keyword_bid_estimate"](types.SimpleNamespace(keyword="보온 물병"))
 
     def test_full_answer_is_kept_for_an_hour(self):
-        self.answers = [{"pc": [dict(estimate(900), position=1)], "mobile": [], "minBid": {}}]
+        both = [dict(estimate(900), position=1)]
+        self.answers = [{"pc": both, "mobile": both, "minBid": {}}]
         self.assertEqual(self.ask(), {"success": True, "data": self.answers[0]})
         self.now += 3599
         self.assertEqual(self.ask(), {"success": True, "data": self.answers[0], "cached": True})
@@ -154,13 +184,17 @@ class CacheTests(unittest.TestCase):
         self.assertEqual(self.reads, 2)
 
     def test_partial_answer_is_asked_again_soon(self):
-        self.answers = [{"pc": [{"position": 1, "bid": 900}], "mobile": [], "minBid": {}}]
-        self.ask()
-        self.now += 299
-        self.assertTrue(self.ask()["cached"])
-        self.now += 1
-        self.ask()
-        self.assertEqual(self.reads, 2)
+        full = [dict(estimate(900), position=1)]
+        for i, partial in enumerate(({"pc": [{"position": 1, "bid": 900}], "mobile": full, "minBid": {}},
+                                     {"pc": full, "mobile": [], "minBid": {}}), 1):   # 한 기기의 조회가 통째로 실패
+            self.answers = [partial]
+            self.space["_bid_cache"].clear()
+            self.ask()
+            self.now += 299
+            self.assertTrue(self.ask()["cached"])
+            self.now += 1
+            self.ask()
+            self.assertEqual(self.reads, 2 * i)
 
     def test_empty_answer_is_never_kept(self):
         self.answers = [{}]
