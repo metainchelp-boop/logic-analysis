@@ -781,6 +781,14 @@ class Migrate2223Test(unittest.TestCase):
         self.assertIn('CHECK_CONFIG', done.stdout.decode())
         self.assertEqual(self.host.meta_schema(), '22')
 
+    def test_22_23_requires_spend_window_off(self):
+        plan = self.host.ready()
+        self.host.set(extra_switches={'monthly': False, 'product_spend': False, 'spend_window': True})
+        done = self.host.migrate(plan)
+        self.assertEqual(done.returncode, 10)
+        self.assertIn('CHECK_CONFIG', done.stdout.decode())
+        self.assertEqual(self.host.meta_schema(), '22')
+
     def test_22_23_refused_when_running_schema_is_21(self):
         self.host.set(product_by_commit={C0: self.host.v2122_old, C1: self.host.v22})
         done = self.host.prepare()
@@ -823,6 +831,25 @@ class SwitchAndBackupLayoutTest(unittest.TestCase):
 
     def test_product_spend_switch_must_be_a_boolean(self):
         self.host.set(extra_switches={'monthly': True, 'product_spend': 1})
+        done = self.host.deploy(C1)
+        self.assertEqual(done.returncode, 10)
+        self.assertIn('CHECK_CONFIG', done.stdout.decode())
+
+    def test_spend_window_switch_is_accepted_by_plain_deploy_off_and_on(self):
+        # 켜는 배포(꺼짐 → 켜짐)와 끄는 배포(켜짐 → 꺼짐)가 모두 지나간다(비교 문자열에 넣지 않은 까닭).
+        for commit, value in ((C1, False), ('2' * 40, True), ('3' * 40, False)):
+            self.host.set(extra_switches={'reconcile_writes': False, 'monthly': True, 'product_spend': True,
+                                          'spend_window': value})
+            done = self.host.deploy(commit)
+            self.assertEqual(done.returncode, 0, done.stdout.decode()[-3000:])
+
+    def test_spend_window_switch_does_not_need_monthly(self):
+        self.host.set(extra_switches={'monthly': False, 'product_spend': False, 'spend_window': True})
+        done = self.host.deploy(C1)
+        self.assertEqual(done.returncode, 0, done.stdout.decode()[-3000:])
+
+    def test_spend_window_switch_must_be_a_boolean(self):
+        self.host.set(extra_switches={'monthly': True, 'spend_window': 0})
         done = self.host.deploy(C1)
         self.assertEqual(done.returncode, 10)
         self.assertIn('CHECK_CONFIG', done.stdout.decode())
