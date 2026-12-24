@@ -895,13 +895,20 @@ class SwitchAndBackupLayoutTest(unittest.TestCase):
         self.assertIn('spend_window=true', done.stdout.decode())
 
     def test_switch_on_is_refused_when_the_running_version_does_not_answer(self):
-        self.host.set(optional_by_commit=self.KNOWS, check_exit={C0: 2})
         self.runtime('NAVER_ENGINE_MONTHLY_ENABLED=true')
-        self.host.clear_calls()
+        for answer in ({'check_exit': {C0: 2}}, {'check_output': {C0: '[]'}}, {'check_output': {C0: ''}}):
+            with self.subTest(answer=answer):
+                self.host.set(**{'optional_by_commit': self.KNOWS, 'check_exit': {}, 'check_output': {}, **answer})
+                self.host.clear_calls()
+                done = self.host.deploy(C1)
+                self.assertEqual(done.returncode, 10, done.stdout.decode()[-3000:])
+                self.assertEqual(result_of(done)['reason'], 'NEW_SWITCH_ON')
+                self.assertEqual(self.stops(), [])
+
+    def test_check_config_that_answers_with_something_else_is_refused(self):
+        self.host.set(check_output={C1: '[]'})
         done = self.host.deploy(C1)
-        self.assertEqual(done.returncode, 10, done.stdout.decode()[-3000:])
-        self.assertEqual(result_of(done)['reason'], 'NEW_SWITCH_ON')
-        self.assertEqual(self.stops(), [])
+        self.assertEqual((done.returncode, result_of(done)['reason']), (10, 'CHECK_CONFIG'))
 
     def test_switch_turned_on_while_stopped_is_restored(self):
         self.host.set(optional_by_commit=self.KNOWS,

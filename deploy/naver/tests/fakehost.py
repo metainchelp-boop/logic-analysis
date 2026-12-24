@@ -424,6 +424,9 @@ def docker(args):
         if commit in (config().get('check_exit') or {}):
             sys.stderr.write('config error\n')
             sys.exit(config()['check_exit'][commit])
+        if commit in (config().get('check_output') or {}):
+            print(config()['check_output'][commit])
+            return
         for name in (config().get('optional_by_commit') or {}).get(commit or '', ()):
             switches[name] = env.get('NAVER_ENGINE_%s_ENABLED' % name.upper(), 'false').strip().lower() in ('true', 'on', '1')
         if config().get('check_stderr'):

@@ -523,7 +523,10 @@ def check_config_switches(image, environment, private_log):
         argv += ['-e', key]
         child[key] = str(value)
     argv += [image, 'python', '-B', '-m', 'naver_runtime', 'check-config']
-    done = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=child, timeout=180)
+    try:
+        done = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=child, timeout=180)
+    except (subprocess.TimeoutExpired, OSError):
+        fail('CHECK_CONFIG: check-config 를 끝까지 돌리지 못했습니다')
     with open(private_log, 'ab') as handle:
         handle.write(b'[check-config] exit %d\n' % done.returncode)
         handle.write(done.stderr[-20000:])
@@ -534,7 +537,9 @@ def check_config_switches(image, environment, private_log):
         value = json.loads(lines[-1])
     except (ValueError, IndexError):
         fail('CHECK_CONFIG: 출력이 JSON 이 아닙니다')
-    switches = value.get('switches') if isinstance(value, dict) else None
+    if not isinstance(value, dict):
+        fail('CHECK_CONFIG: 결과가 예상과 다릅니다')
+    switches = value.get('switches')
     if (value.get('command') != 'check-config' or value.get('configuration') != 'valid'
             or value.get('storage_opened') is not False or value.get('network_performed') is not False
             or not isinstance(switches, dict) or not set(SWITCHES) <= set(switches)
