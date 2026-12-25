@@ -15,7 +15,7 @@ window.AiInsightsView = function AiInsightsView({ aiLoading, aiInsights, aiSelec
                 <div className="card" style={{ padding: 40, textAlign: 'center', color: '#94a3b8' }}>
                     <div style={{ fontSize: 32, marginBottom: 12 }}>{'📊'}</div>
                     <div style={{ fontSize: 14, fontWeight: 500 }}>아직 분석 데이터가 없어 AI 인사이트를 생성할 수 없습니다.</div>
-                    <div style={{ fontSize: 13, marginTop: 8 }}>분석을 실행하면 AI가 자동으로 학습하여 인사이트를 제공합니다.</div>
+                    <div style={{ fontSize: 13, marginTop: 8 }}>분석을 실행하면 저장된 기록을 비교해 인사이트를 보여줍니다.</div>
                 </div>
             )}
 
