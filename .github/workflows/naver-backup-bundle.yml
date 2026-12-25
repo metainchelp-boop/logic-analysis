@@ -31,6 +31,7 @@ concurrency:
 
 jobs:
   preserve:
+    environment: production
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -103,7 +104,7 @@ jobs:
             set -eu
             [ "$(id -u)" = 0 ]
             printf '%s' "$NBB_RUN" | grep -Eq '^[0-9]+-[0-9]+$'
-            [ -d /tmp ] && [ ! -L /tmp ]
+            [ -d /tmp ] && [ ! -L /tmp ] || exit 1
             umask 077
             mkdir "/tmp/metainc-naver-backup-bundle-$NBB_RUN"
       - name: 검증한 공개 helper 두 파일만 전송
@@ -139,11 +140,11 @@ jobs:
             incoming="/tmp/metainc-naver-backup-bundle-$NBB_RUN"
             helper="$incoming/backup_bundle.py"
             cold="$incoming/cold_backup_archive.py"
-            [ -d "$incoming" ] && [ ! -L "$incoming" ]
+            [ -d "$incoming" ] && [ ! -L "$incoming" ] || exit 1
             [ "$(stat -c '%u:%a' "$incoming")" = 0:700 ]
             trap 'rm -f -- "$helper" "$cold" 2>/dev/null; rmdir -- "$incoming" 2>/dev/null || true' EXIT
             for item in "$helper" "$cold"; do
-              [ -f "$item" ] && [ ! -L "$item" ]
+              [ -f "$item" ] && [ ! -L "$item" ] || exit 1
               [ "$(stat -c '%u:%h:%a' "$item")" = 0:1:644 ]
             done
             [ "$(sha256sum "$helper" | cut -d' ' -f1)" = "$NBB_SHA" ]

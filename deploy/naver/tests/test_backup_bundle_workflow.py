@@ -173,5 +173,17 @@ class BundleWorkflowTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
 
 
+
+class BareAndListChecks(unittest.TestCase):
+    """2026-12-17: `set -e` 아래 `[ a ] && [ b ]` 의 앞 검사가 틀리면 멈추지 않는다 — 작업 설정의 셸 검사 줄은 `|| …` 로 명시적으로 끝낸다."""
+
+    def test_no_bare_and_list_checks_in_workflows(self):
+        root = Path(__file__).resolve().parents[3] / '.github/workflows'
+        bare = re.compile(r'^\s*\[\[? .*\]\]? && \[\[? .*\]\]?\s*$')
+        found = [f'{path.name}:{number}' for path in sorted(root.glob('*.yml'))
+                 for number, line in enumerate(path.read_text().splitlines(), 1) if bare.match(line)]
+        self.assertEqual(found, [])
+
+
 if __name__ == '__main__':
     unittest.main()

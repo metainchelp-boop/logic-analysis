@@ -319,6 +319,22 @@ print('BLOCKED')
         checks = (HERE.parents[1]/'.github/workflows/naver-tools-check.yml').read_text()
         self.assertEqual(checks.count("'.github/workflows/naver-inspection-aggregate.yml'"),2)
 
+    def test_owner_guard_refuses_each_condition_on_its_own(self):
+        # 2026-12-17: `a && b` 의 앞 비교가 틀려도 set -e 는 멈추지 않는다 — 조건마다 따로 거절되는지 실제로 돌려 본다.
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from test_content_preflight_workflow import block, steps
+        text = (HERE.parents[1]/'.github/workflows/naver-inspection-aggregate.yml').read_text()
+        guard = block(steps(text)[0], 'run')
+        ok = dict(ACTOR='metainchelp-boop', TRIGGERING_ACTOR='metainchelp-boop', REPOSITORY='metainchelp-boop/logic-analysis',
+                  REF='refs/heads/main', ATTEMPT='1', HOST_FINGERPRINT='SHA256:' + 'c' * 43)
+        def run(env):
+            return subprocess.run(['/bin/bash', '--noprofile', '--norc', '-c', guard], env=env,
+                                  capture_output=True, text=True, timeout=3).returncode
+        self.assertEqual(run(ok), 0)
+        for key, value in (('ACTOR', 'staff'), ('TRIGGERING_ACTOR', 'staff'), ('REPOSITORY', 'other/logic-analysis'),
+                           ('REF', 'refs/heads/feature'), ('ATTEMPT', '2'), ('HOST_FINGERPRINT', 'SHA256:short')):
+            self.assertNotEqual(run(dict(ok, **{key: value})), 0, key)
+
 
 class CryptoAndLocalReceipt(unittest.TestCase):
     @classmethod
