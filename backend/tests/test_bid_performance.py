@@ -7,6 +7,7 @@ import ast
 import random
 import sys
 import threading
+import time
 import types
 import unittest
 from pathlib import Path
@@ -254,6 +255,57 @@ class SlowNaverTests(unittest.TestCase):
             for device, key in (("PC", "pc"), ("MOBILE", "mobile")):
                 got = any(uri == BID and side == device and code == 200 for uri, side, code in asked)
                 self.assertEqual([r["bid"] for r in out.get(key, [])], BIDS[device] if got else [], asked)
+
+
+class DrippingNaverTests(unittest.TestCase):
+    """답을 조금씩 흘려보내면 요청마다 건 시간 제한에 걸리지 않는다. 그래도 정한 시간에 끝내고, 받은 만큼 돌려준다."""
+
+    def ask(self, stuck):
+        """stuck(주소, 기기) 이 참인 물음에서 멈춰 선다. (답, 걸린 시간, 멈춘 뒤에 더 물은 수)를 낸다."""
+        gate, stopped, naver = threading.Event(), threading.Event(), FakeNaver()
+
+        def post(uri, body, timeout=10, until=None):
+            if stuck(uri, body["device"]):
+                stopped.set()
+                gate.wait(10)
+            elif until is not None and time.monotonic() > until:   # 진짜 함수처럼 시간이 지나면 묻지 않는다
+                return {}
+            return naver(uri, body, timeout, until)
+        with patch.object(nc, "_searchad_post", post), patch.object(nc, "BID_TOTAL_WITHIN", 0.3), \
+                patch.object(nc.logger, "warning") as warned:
+            before, started = set(threading.enumerate()), time.monotonic()
+            out = nc.get_bid_estimates("보온 물병")
+            took = time.monotonic() - started
+            answered, shown = len(naver.calls), repr(out)
+            self.assertTrue(stopped.is_set() and warned.called)
+            time.sleep(0.05)
+            gate.set()
+            for left in set(threading.enumerate()) - before:
+                self.assertTrue(left.daemon)
+                left.join(5)
+                self.assertFalse(left.is_alive())
+        self.assertEqual(repr(out), shown)   # 돌려준 답은 뒤늦게 온 답으로 바뀌지 않는다
+        return out, took, len(naver.calls) - answered
+
+    def test_bids_come_back_while_an_estimate_is_still_dripping(self):
+        out, took, late = self.ask(lambda uri, device: uri == RESULT and device == "PC")
+        self.assertTrue(0.25 < took < 2, took)
+        self.assertEqual([r["bid"] for r in out["pc"]], BIDS["PC"])
+        self.assertEqual([r["bid"] for r in out["mobile"]], BIDS["MOBILE"])
+        self.assertEqual(out["minBid"], {"pc": 70, "mobile": 70})
+        self.assertNotIn("cost", out["pc"][0])
+        self.assertFalse(nc.bid_performance_known(out))
+        self.assertEqual(late, 1)   # 멈춰 있던 물음 하나만 끝나고 새로 묻지 않는다
+        # 한 기기의 예상 실적을 먼저 받았으면 그것까지 돌려준다.
+        out, _, _ = self.ask(lambda uri, device: uri == RESULT and device == "MOBILE")
+        self.assertIn("cost", out["pc"][0])
+        self.assertNotIn("cost", out["mobile"][0])
+
+    def test_one_device_comes_back_while_the_other_is_dripping(self):
+        out, took, _ = self.ask(lambda uri, device: uri == BID and device == "MOBILE")
+        self.assertLess(took, 2)
+        self.assertEqual(([r["bid"] for r in out["pc"]], out["mobile"], out["minBid"]), (BIDS["PC"], [], {"pc": 70}))
+        self.assertEqual(self.ask(lambda uri, device: uri == BID)[0], {})
 
 
 class CacheTests(unittest.TestCase):

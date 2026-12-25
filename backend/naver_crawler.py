@@ -1025,21 +1025,10 @@ def bid_performance_known(data: Dict) -> bool:
     return all(rows and all("cost" in r for r in rows) for rows in sides)
 
 
-def get_bid_estimates(keyword: str) -> Dict:
-    """파워링크 순위(1~5위)별 평균 노출 입찰가 + 최소 노출 입찰가 (건의 2026-07-22, 이예은).
-
-    네이버 검색광고 공식 '입찰가 추정' API — 광고시스템 콘솔의 '예상 입찰가'와 같은 소스.
-    검색량 조회와 동일 자격증명(검색 Open API 25,000 쿼터와 별개 시스템).
-    실패·데이터 없음 시 {} 반환 → 프론트는 신규 표를 렌더하지 않아 기존 화면과 동일(시안 B).
-
-    2026-12-25 가산: 순위별 줄에 그 입찰가의 한 달 예상 실적(clicks · impressions · cost)을 붙인다.
-    못 받으면 종전처럼 position · bid 만 있다."""
-    kw = (keyword or "").strip().replace(" ", "")
-    if not kw:
-        return {}
+def _ask_bids(kw: str, got: Dict) -> None:
+    """get_bid_estimates 가 따로 돌리는 조회 — 답을 받을 때마다 got 에 통째로 넣고, 넣은 값은 다시 고치지 않는다."""
     started = time.monotonic()
     until = started + BID_TOTAL_WITHIN
-    out = {"pc": [], "mobile": [], "minBid": {}}
     for device, key in (("PC", "pc"), ("MOBILE", "mobile")):
         data = _searchad_post(
             "/estimate/average-position-bid/keyword",
@@ -1055,7 +1044,7 @@ def get_bid_estimates(keyword: str) -> Dict:
                     rows.append({"position": pos, "bid": bid})
             except (TypeError, ValueError):
                 continue
-        out[key] = sorted(rows, key=lambda r: r["position"])
+        got[key] = sorted(rows, key=lambda r: r["position"])
 
         mdata = _searchad_post(
             "/estimate/exposure-minimum-bid/keyword",
@@ -1065,20 +1054,45 @@ def get_bid_estimates(keyword: str) -> Dict:
         try:
             mbid = int(((mdata.get("estimate") or [{}])[0]).get("bid") or 0)
             if mbid > 0:
-                out["minBid"][key] = mbid
+                got["minBid", key] = mbid
         except (TypeError, ValueError, IndexError):
             pass
-
-    if not out["pc"] and not out["mobile"]:
-        return {}  # 데이터 없음 — 신규 표 미표시(안전 폴백)
 
     for device, key in (("PC", "pc"), ("MOBILE", "mobile")):
         if time.monotonic() - started > BID_PERFORMANCE_WITHIN:
             logger.warning("입찰가 조회가 오래 걸려 예상 실적은 건너뜁니다")
             break
-        found = _bid_performance(kw, device, [r["bid"] for r in out[key]], until)
-        for row in out[key]:
-            row.update(found.get(row["bid"], {}))
+        got["performance", key] = _bid_performance(kw, device, [r["bid"] for r in got[key]], until)
+
+
+def get_bid_estimates(keyword: str) -> Dict:
+    """파워링크 순위(1~5위)별 평균 노출 입찰가 + 최소 노출 입찰가 (건의 2026-07-22, 이예은).
+
+    네이버 검색광고 공식 '입찰가 추정' API — 광고시스템 콘솔의 '예상 입찰가'와 같은 소스.
+    검색량 조회와 동일 자격증명(검색 Open API 25,000 쿼터와 별개 시스템).
+    실패·데이터 없음 시 {} 반환 → 프론트는 신규 표를 렌더하지 않아 기존 화면과 동일(시안 B).
+
+    2026-12-25 가산: 순위별 줄에 그 입찰가의 한 달 예상 실적(clicks · impressions · cost)을 붙인다.
+    못 받으면 종전처럼 position · bid 만 있다."""
+    kw = (keyword or "").strip().replace(" ", "")
+    if not kw:
+        return {}
+    # 요청마다 건 시간 제한은 「답이 끊긴 시간」만 잰다 — 네이버가 답을 조금씩 흘려보내면 전체가 한없이 길어진다.
+    # 그래서 조회는 따로 돌리고, 시간이 되면 그때까지 받은 것만 돌려준다(남은 조회는 다음 물음을 하지 않고 스스로 끝난다).
+    got: Dict = {}
+    asking = _threading.Thread(target=_ask_bids, args=(kw, got), daemon=True)
+    asking.start()
+    asking.join(BID_TOTAL_WITHIN)
+    if asking.is_alive():
+        logger.warning("입찰가 조회가 제때 끝나지 않아 받은 것만 돌려줍니다")
+    out: Dict = {"pc": [], "mobile": [], "minBid": {}}
+    for key in ("pc", "mobile"):
+        found = got.get(("performance", key), {})
+        out[key] = [{**row, **found.get(row["bid"], {})} for row in got.get(key, [])]
+        if ("minBid", key) in got:
+            out["minBid"][key] = got["minBid", key]
+    if not out["pc"] and not out["mobile"]:
+        return {}  # 데이터 없음 — 신규 표 미표시(안전 폴백)
     return out
 
 
