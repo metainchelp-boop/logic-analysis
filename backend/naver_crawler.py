@@ -933,16 +933,25 @@ def get_keyword_ideas(seed: str, limit: int = 200) -> List[Dict]:
 
 
 # 네이버가 「요청이 몰렸다」(429)고 답하면 조금 쉬었다가 다시 묻는다 — 네이버 공식 안내(간격을 늘려 가며 + 무작위 지연).
-# 제안서를 만드는 전산은 입찰가 답을 30초까지 기다리므로 두 번까지만 다시 묻고, 그래도 안 되면 종전처럼 빈 답을 낸다.
+# 두 번까지만 다시 묻고, 그래도 안 되면 종전처럼 빈 답을 낸다.
 SEARCHAD_RETRY_WAITS = (0.5, 1.0)
+SEARCHAD_CONNECT_WITHIN = 3
+SEARCHAD_LEAST = 1  # 남은 시간이 이보다 짧으면 묻지 않는다
 
 
-def _searchad_post(uri: str, body: dict, timeout: float = 10) -> dict:
-    """검색광고 API POST 호출(서명 인증) — 실패 시 {} (호출측 폴백)."""
+def _searchad_post(uri: str, body: dict, timeout: float = 10, until: Optional[float] = None) -> dict:
+    """검색광고 API POST 호출(서명 인증) — 실패 시 {} (호출측 폴백).
+
+    until(time.monotonic 기준)을 주면 그때까지만 기다린다. 남은 시간이 모자라면 묻거나 다시 묻지 않고 {} 를 낸다."""
     if not SEARCHAD_API_KEY or not SEARCHAD_SECRET_KEY or not SEARCHAD_CUSTOMER_ID:
         return {}
     try:
+        left = lambda: timeout if until is None else min(timeout, until - time.monotonic())
         for wait in (*SEARCHAD_RETRY_WAITS, None):
+            within = left()
+            if within < SEARCHAD_LEAST:
+                logger.warning(f"검색광고 API {uri} — 남은 시간이 모자라 묻지 않습니다")
+                return {}
             timestamp = str(int(time.time() * 1000))
             headers = {
                 "X-Timestamp": timestamp,
@@ -951,10 +960,14 @@ def _searchad_post(uri: str, body: dict, timeout: float = 10) -> dict:
                 "X-Signature": _generate_searchad_signature(timestamp, "POST", uri),
                 "Content-Type": "application/json",
             }
-            resp = requests.post(f"https://api.searchad.naver.com{uri}", json=body, headers=headers, timeout=timeout)
+            resp = requests.post(f"https://api.searchad.naver.com{uri}", json=body, headers=headers,
+                                 timeout=(min(within, SEARCHAD_CONNECT_WITHIN), within))
             if resp.status_code != 429 or wait is None:
                 break
-            time.sleep(wait + random.uniform(0, wait / 2))
+            pause = wait + random.uniform(0, wait / 2)
+            if left() < pause + SEARCHAD_LEAST:
+                break
+            time.sleep(pause)
         if resp.status_code != 200:
             logger.warning(f"검색광고 API {uri} 응답 {resp.status_code}: {resp.text[:150]}")
             return {}
@@ -964,13 +977,15 @@ def _searchad_post(uri: str, body: dict, timeout: float = 10) -> dict:
         return {}
 
 
-# 예상 실적은 입찰가를 다 받은 뒤 이 시간 안에서만 묻는다(제안서를 만드는 전산은 답을 30초까지 기다린다).
+# 제안서를 만드는 전산은 이 답을 30초까지만 기다린다. 네이버가 느리거나 다시 물어야 해도 그 전에 끝내고, 받은 만큼 돌려준다.
+BID_TOTAL_WITHIN = 25
+# 예상 실적은 입찰가를 다 받은 뒤 이 시간 안에서만 묻는다.
 BID_PERFORMANCE_WITHIN = 15
 BID_PERFORMANCE_TIMEOUT = 5
 BID_PERFORMANCE_MAX = 10 ** 12  # 전산이 받는 한도 — 이보다 크면 깨진 값이다
 
 
-def _bid_performance(kw: str, device: str, bids: List[int]) -> Dict[int, Dict]:
+def _bid_performance(kw: str, device: str, bids: List[int], until: Optional[float] = None) -> Dict[int, Dict]:
     """입찰가마다 네이버가 알려 주는 한 달 예상 노출 · 클릭 · 광고비 — 광고시스템 콘솔 「월간 예상 실적」과 같은 출처.
 
     {입찰가: {"clicks", "impressions", "cost"}}. 셋 다 0 이상의 정수인 줄만 담는다. 0 은 「클릭이 예상되지 않는다」는
@@ -979,7 +994,7 @@ def _bid_performance(kw: str, device: str, bids: List[int]) -> Dict[int, Dict]:
     if not bids:
         return {}
     data = _searchad_post("/estimate/performance/keyword", {"device": device, "key": kw, "bids": sorted(set(bids))},
-                          timeout=BID_PERFORMANCE_TIMEOUT)
+                          timeout=BID_PERFORMANCE_TIMEOUT, until=until)
     if not isinstance(data, dict):
         return {}
     same = lambda text: "".join(str(text).split()).casefold()
@@ -1023,11 +1038,13 @@ def get_bid_estimates(keyword: str) -> Dict:
     if not kw:
         return {}
     started = time.monotonic()
+    until = started + BID_TOTAL_WITHIN
     out = {"pc": [], "mobile": [], "minBid": {}}
     for device, key in (("PC", "pc"), ("MOBILE", "mobile")):
         data = _searchad_post(
             "/estimate/average-position-bid/keyword",
             {"device": device, "items": [{"key": kw, "position": p} for p in range(1, 6)]},
+            until=until,
         )
         rows = []
         for it in (data.get("estimate") or []):
@@ -1043,6 +1060,7 @@ def get_bid_estimates(keyword: str) -> Dict:
         mdata = _searchad_post(
             "/estimate/exposure-minimum-bid/keyword",
             {"device": device, "period": "MONTH", "items": [kw]},
+            until=until,
         )
         try:
             mbid = int(((mdata.get("estimate") or [{}])[0]).get("bid") or 0)
@@ -1058,7 +1076,7 @@ def get_bid_estimates(keyword: str) -> Dict:
         if time.monotonic() - started > BID_PERFORMANCE_WITHIN:
             logger.warning("입찰가 조회가 오래 걸려 예상 실적은 건너뜁니다")
             break
-        found = _bid_performance(kw, device, [r["bid"] for r in out[key]])
+        found = _bid_performance(kw, device, [r["bid"] for r in out[key]], until)
         for row in out[key]:
             row.update(found.get(row["bid"], {}))
     return out

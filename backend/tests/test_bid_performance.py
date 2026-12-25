@@ -4,6 +4,7 @@
 0 으로 채우지 않는다. 못 받으면 종전 모양 그대로 나가 이미 쓰는 화면(키워드 분석 · 맞춤제안서)이 달라지지 않는다.
 """
 import ast
+import random
 import sys
 import threading
 import types
@@ -34,12 +35,14 @@ class FakeNaver:
 
     def __init__(self, result=None, bids=BIDS):
         self.calls = []
+        self.untils = []
         self.bids = bids
         self.result = result or (lambda body: {"device": body["device"], "keyword": body["key"],
                                                "estimate": [estimate(b) for b in body["bids"]]})
 
-    def __call__(self, uri, body, timeout=10):
+    def __call__(self, uri, body, timeout=10, until=None):
         self.calls.append((uri, body, timeout))
+        self.untils.append(until)
         if uri == BID:
             return {"estimate": [{"position": i + 1, "bid": b} for i, b in enumerate(self.bids[body["device"]])]}
         if uri == LOWEST:
@@ -131,12 +134,19 @@ class BidPerformanceTests(unittest.TestCase):
         self.assertTrue(nc.bid_performance_known({"pc": half["pc"], "mobile": half["pc"]}))
 
     def test_slow_bids_skip_the_extra_question(self):
-        clock = iter([0, 15.1, 15.2])
+        clock = iter([100, 115.1, 115.2])
         fake = FakeNaver()
         with patch.object(nc.time, "monotonic", lambda: next(clock)):
             out = read(fake)
         self.assertEqual(fake.asked(), [])
         self.assertEqual(out["pc"][0], {"position": 1, "bid": 900})
+        self.assertEqual(fake.untils, [125] * 4)
+
+    def test_every_question_shares_one_limit(self):
+        fake = FakeNaver()
+        with patch.object(nc.time, "monotonic", lambda: 100):
+            read(fake)
+        self.assertEqual(fake.untils, [125] * 6)
 
     def test_no_bids_no_question(self):
         fake = FakeNaver(bids={"PC": [], "MOBILE": []})
@@ -156,6 +166,7 @@ class BusyNaverTests(unittest.TestCase):
         waits, asked = [], []
 
         def post(url, json=None, headers=None, timeout=None):
+            self.assertEqual(timeout, (3, 10))
             asked.append(headers["X-Timestamp"])
             code = codes[len(asked) - 1]
             return types.SimpleNamespace(status_code=code, text="busy", json=lambda: {"estimate": [1]})
@@ -174,6 +185,75 @@ class BusyNaverTests(unittest.TestCase):
     def test_other_failures_are_not_asked_again(self):
         for code in (400, 403, 500):
             self.assertEqual(self.ask([code, 200]), ({}, [], 1), code)
+
+
+class SlowNaverTests(unittest.TestCase):
+    """네이버가 느리거나 몰려도 전산이 기다리는 30초 전에 끝내고, 그때까지 받은 입찰가는 돌려준다."""
+
+    def ask(self, take):
+        """take(주소, 몇 번째 물음) → (답까지 걸리는 시간, 상태). 가짜 시계로 (답, 걸린 시간, 물은 내역)을 낸다."""
+        now, asked, naver = [100.0], [], FakeNaver()
+
+        def post(url, json=None, headers=None, timeout=None):
+            uri = url.removeprefix("https://api.searchad.naver.com")
+            took, code = take(uri, len(asked))
+            answered = took <= timeout[1]
+            asked.append((uri, json["device"], code if answered else None))
+            now[0] += min(took, timeout[1])
+            if not answered:
+                raise TimeoutError("늦음")
+            return types.SimpleNamespace(status_code=code, text="busy", json=lambda: naver(uri, json))
+
+        def sleep(seconds):
+            now[0] += seconds
+        with patch.multiple(nc, SEARCHAD_API_KEY="k", SEARCHAD_SECRET_KEY="s", SEARCHAD_CUSTOMER_ID="1"), \
+                patch.object(nc.requests, "post", post, create=True), \
+                patch.object(nc.time, "sleep", sleep), patch.object(nc.time, "monotonic", lambda: now[0]):
+            out = nc.get_bid_estimates("보온 물병")
+        return out, now[0] - 100, asked
+
+    def test_busy_estimates_still_return_the_bids_in_time(self):
+        codes = iter([429, 429, 200, 200])
+        out, took, asked = self.ask(lambda uri, _: (4.9, next(codes)) if uri == RESULT else (3.7, 200))
+        self.assertLessEqual(took, 25)
+        self.assertEqual([r["bid"] for r in out["pc"]], BIDS["PC"])
+        self.assertEqual([r["bid"] for r in out["mobile"]], BIDS["MOBILE"])
+        self.assertEqual(out["minBid"], {"pc": 70, "mobile": 70})
+        self.assertFalse(nc.bid_performance_known(out))
+        self.assertEqual([code for uri, _, code in asked if uri == RESULT], [429, None])   # 두 번째 답은 남은 시간보다 늦다
+
+    def test_fast_answers_are_not_affected(self):
+        out, took, asked = self.ask(lambda uri, n: (0.2, 429 if n == 4 else 200))
+        self.assertTrue(nc.bid_performance_known(out))
+        self.assertEqual(len(asked), 7)
+        self.assertLess(took, 3)
+
+    def test_no_time_left_means_no_question(self):
+        out, took, asked = self.ask(lambda uri, _: (60, 200))
+        self.assertEqual((out, len(asked)), ({}, 3))
+        self.assertAlmostEqual(took, 25)
+        # 입찰가를 묻다가 시간이 다 되어도 먼저 받은 기기의 입찰가는 남는다.
+        out, took, asked = self.ask(lambda uri, n: ((9.9, 200) if n < 2 else (60, 200)))
+        self.assertEqual(([r["bid"] for r in out["pc"]], out["mobile"], len(asked)), (BIDS["PC"], [], 3))
+        self.assertAlmostEqual(took, 25)
+
+    def test_a_retry_that_cannot_finish_is_not_started(self):
+        # 23.5초에 몰렸다는 답을 받으면 쉬었다가 다시 물을 시간이 없으므로 쉬지 않고 끝낸다.
+        out, took, asked = self.ask(lambda uri, n: ((9.5, 200), (9.5, 200), (4.5, 429))[n] if n < 3 else (0.1, 200))
+        self.assertEqual([r["bid"] for r in out["pc"]], BIDS["PC"])
+        self.assertEqual([code for _, _, code in asked[:3]], [200, 200, 429])
+        self.assertAlmostEqual(took, 23.6)
+
+    def test_any_mix_of_delays_ends_in_time_and_keeps_what_arrived(self):
+        dice = random.Random(1225)
+        for _ in range(1000):
+            slow = dice.choice((0.3, 3, 6, 12))
+            with patch.object(nc.logger, "warning"):
+                out, took, asked = self.ask(lambda uri, _n: (dice.uniform(0, slow), dice.choice((200, 200, 429, 500))))
+            self.assertLessEqual(took, 25.000001, asked)
+            for device, key in (("PC", "pc"), ("MOBILE", "mobile")):
+                got = any(uri == BID and side == device and code == 200 for uri, side, code in asked)
+                self.assertEqual([r["bid"] for r in out.get(key, [])], BIDS[device] if got else [], asked)
 
 
 class CacheTests(unittest.TestCase):
