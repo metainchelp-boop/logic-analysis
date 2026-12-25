@@ -149,6 +149,33 @@ class BidPerformanceTests(unittest.TestCase):
         self.assertEqual([body["device"] for body, _ in one.asked()], ["MOBILE"])
 
 
+class BusyNaverTests(unittest.TestCase):
+    """네이버가 요청이 몰렸다(429)고 하면 쉬었다가 두 번까지만 다시 묻는다. 다른 실패는 다시 묻지 않는다."""
+
+    def ask(self, codes):
+        waits, asked = [], []
+
+        def post(url, json=None, headers=None, timeout=None):
+            asked.append(headers["X-Timestamp"])
+            code = codes[len(asked) - 1]
+            return types.SimpleNamespace(status_code=code, text="busy", json=lambda: {"estimate": [1]})
+        with patch.multiple(nc, SEARCHAD_API_KEY="k", SEARCHAD_SECRET_KEY="s", SEARCHAD_CUSTOMER_ID="1"), \
+                patch.object(nc.requests, "post", post, create=True), patch.object(nc.time, "sleep", waits.append):
+            return nc._searchad_post("/estimate/x", {}), waits, len(asked)
+
+    def test_waits_longer_each_time_then_gives_up(self):
+        for codes, answer, calls in (([200], {"estimate": [1]}, 1), ([429, 200], {"estimate": [1]}, 2),
+                                     ([429, 429, 200], {"estimate": [1]}, 3), ([429, 429, 429, 200], {}, 3)):
+            out, waits, asked = self.ask(codes)
+            self.assertEqual((out, asked, len(waits)), (answer, calls, calls - 1), codes)
+            for wait, base in zip(waits, nc.SEARCHAD_RETRY_WAITS):
+                self.assertTrue(base <= wait <= base * 1.5, waits)
+
+    def test_other_failures_are_not_asked_again(self):
+        for code in (400, 403, 500):
+            self.assertEqual(self.ask([code, 200]), ({}, [], 1), code)
+
+
 class CacheTests(unittest.TestCase):
     """main.py 는 fastapi 가 있어야 불러올 수 있어, 그 함수만 소스에서 꺼내 돌린다."""
 

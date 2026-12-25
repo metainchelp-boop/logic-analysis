@@ -13,6 +13,7 @@ import requests
 import hashlib
 import hmac
 import base64
+import random
 import time
 import re
 import os
@@ -931,20 +932,29 @@ def get_keyword_ideas(seed: str, limit: int = 200) -> List[Dict]:
     return out
 
 
+# 네이버가 「요청이 몰렸다」(429)고 답하면 조금 쉬었다가 다시 묻는다 — 네이버 공식 안내(간격을 늘려 가며 + 무작위 지연).
+# 제안서를 만드는 전산은 입찰가 답을 30초까지 기다리므로 두 번까지만 다시 묻고, 그래도 안 되면 종전처럼 빈 답을 낸다.
+SEARCHAD_RETRY_WAITS = (0.5, 1.0)
+
+
 def _searchad_post(uri: str, body: dict, timeout: float = 10) -> dict:
     """검색광고 API POST 호출(서명 인증) — 실패 시 {} (호출측 폴백)."""
     if not SEARCHAD_API_KEY or not SEARCHAD_SECRET_KEY or not SEARCHAD_CUSTOMER_ID:
         return {}
     try:
-        timestamp = str(int(time.time() * 1000))
-        headers = {
-            "X-Timestamp": timestamp,
-            "X-API-KEY": SEARCHAD_API_KEY,
-            "X-Customer": SEARCHAD_CUSTOMER_ID,
-            "X-Signature": _generate_searchad_signature(timestamp, "POST", uri),
-            "Content-Type": "application/json",
-        }
-        resp = requests.post(f"https://api.searchad.naver.com{uri}", json=body, headers=headers, timeout=timeout)
+        for wait in (*SEARCHAD_RETRY_WAITS, None):
+            timestamp = str(int(time.time() * 1000))
+            headers = {
+                "X-Timestamp": timestamp,
+                "X-API-KEY": SEARCHAD_API_KEY,
+                "X-Customer": SEARCHAD_CUSTOMER_ID,
+                "X-Signature": _generate_searchad_signature(timestamp, "POST", uri),
+                "Content-Type": "application/json",
+            }
+            resp = requests.post(f"https://api.searchad.naver.com{uri}", json=body, headers=headers, timeout=timeout)
+            if resp.status_code != 429 or wait is None:
+                break
+            time.sleep(wait + random.uniform(0, wait / 2))
         if resp.status_code != 200:
             logger.warning(f"검색광고 API {uri} 응답 {resp.status_code}: {resp.text[:150]}")
             return {}
