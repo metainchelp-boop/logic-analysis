@@ -42,7 +42,8 @@ from seo_generate import router as seo_generate_router, init_seo_db
 from collector import router as collector_router, init_collector_db
 import rank_link
 from rank_link import init_rank_link_db
-from datalab import analyze_datalab, get_proposal_search_months, get_proposal_search_trend
+from datalab import (CATEGORY_MAP, analyze_datalab, datalab_quota_exhausted, get_proposal_search_months,
+                     get_proposal_search_trend, get_proposal_shopping_buyers)
 from shopping_market import read_shopping_market
 
 logger = logging.getLogger(__name__)
@@ -1494,6 +1495,26 @@ def proposal_shopping_market(req: ProposalSearchTrendRequest, current_user: dict
     if not 1 <= len(keyword) <= 100 or not keyword.isprintable():
         raise HTTPException(status_code=400, detail="키워드를 1~100자로 입력해 주세요.")
     return {"success": True, "data": read_shopping_market(keyword)}
+
+
+class ProposalBuyersRequest(BaseModel):
+    keyword: str
+    category: str
+
+
+@app.post("/api/keyword/shopping-buyers")
+def proposal_shopping_buyers(req: ProposalBuyersRequest, current_user: dict = Depends(get_current_user)):
+    """메타 광고 제안서 1쪽 — 그 키워드로 네이버 쇼핑 상품을 눌러 본 사람의 성별 · 연령 비중(지난달).
+    자료가 없으면 data=None. limited 는 「오늘 조회 한도를 다 써서 못 받음」 — 자료가 없는 것과 가른다."""
+    keyword = req.keyword.strip()
+    if not 1 <= len(keyword) <= 100 or not keyword.isprintable():
+        raise HTTPException(status_code=400, detail="키워드를 1~100자로 입력해 주세요.")
+    if req.category not in CATEGORY_MAP:
+        raise HTTPException(status_code=400, detail="상품 분류를 다시 골라 주세요.")
+    data = get_proposal_shopping_buyers(keyword, req.category)
+    # 성별 · 연령 가운데 한쪽만 받은 때도 한도 때문인지 알린다.
+    whole = bool(data and data["gender"] and data["ages"])
+    return {"success": True, "data": data, "limited": not whole and datalab_quota_exhausted()}
 
 
 @app.post("/api/keyword/volume")
