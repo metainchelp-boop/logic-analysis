@@ -1300,6 +1300,81 @@ def get_proposal_search_months(keyword: str):
     return out
 
 
+# 쇼핑인사이트가 답하는 묶음(공식 안내서) — 연령 60 은 「60세 이상」이다.
+_BUYER_GROUPS = {"gender": ("m", "f"), "age": ("10", "20", "30", "40", "50", "60")}
+_BUYER_MIN_AGES = 3   # 이보다 적은 연령대만 답이 왔으면 비중이라고 말하지 않는다
+
+
+def _proposal_buyer_shares(kind: str, keyword: str, code: str, start: str, end: str):
+    """지난달 한 달의 클릭 상대값 → 묶음별 비중(%). 답이 없거나 모양이 어긋나면 None.
+
+    네이버는 가장 큰 묶음을 100 으로 둔 상대값을 준다. 한 요청 안에서는 서로 견줄 수 있으므로 합으로 나눠 비중으로 바꾼다.
+    답에 없는 묶음은 0 으로 채우지 않고 None 으로 둔다."""
+    result = _datalab_post(f"category/keyword/{kind}", {
+        "startDate": start, "endDate": end, "timeUnit": "month", "category": code, "keyword": keyword})
+    if not result:
+        return None      # 한도 소진 · 통신 실패(까닭은 _datalab_post 가 남긴다)
+
+    def odd(why):
+        logger.warning(f"[제안서 고객 구성] {kind} 답을 쓰지 않음 — {why}")
+
+    if (not isinstance(result, dict) or result.get("startDate") != start
+            or result.get("endDate") != end or result.get("timeUnit") != "month"):
+        return odd("기간이 다름")
+    groups = result.get("results")
+    if not isinstance(groups, list) or len(groups) != 1 or not isinstance(groups[0], dict):
+        return odd("묶음 모양이 다름")
+    if "".join(str(groups[0].get("title") or "").split()).lower() != "".join(keyword.split()).lower():
+        return odd("다른 검색어")
+    points = groups[0].get("data")
+    if not isinstance(points, list):
+        return odd("값이 없음")
+    found = {}
+    for point in points:
+        name = point.get("group") if isinstance(point, dict) else None
+        ratio = point.get("ratio") if isinstance(point, dict) else None
+        if (name not in _BUYER_GROUPS[kind] or name in found or point.get("period") != start
+                or type(ratio) not in (int, float) or not 0 <= ratio <= 100):
+            return odd("값의 모양이 다름")
+        found[name] = ratio
+    whole = sum(found.values())
+    if whole <= 0 or len(found) < (_BUYER_MIN_AGES if kind == "age" else 2):
+        return None      # 그 분류에서 이 검색어로 눌린 상품이 (거의) 없다
+    return {name: round(found[name] / whole * 100, 1) if name in found else None for name in _BUYER_GROUPS[kind]}
+
+
+def get_proposal_shopping_buyers(keyword: str, category: str):
+    """그 키워드로 네이버 쇼핑 상품을 눌러 본 사람의 성별 · 연령 비중(지난달 한 달 · 서울 기준). 둘 다 없으면 None.
+
+    category 는 네이버 쇼핑 대분류 이름(CATEGORY_MAP 의 이름 그대로). 모르는 이름을 다른 분류로 바꿔 묻지 않는다.
+    산 사람이 아니라 **눌러 본 사람**이다. 하루 한도를 다른 분석과 나눠 쓰므로 한 키워드에 많아야 두 번 묻고,
+    받은 값은 성별 · 연령을 따로 보관해 한쪽만 실패했을 때 그쪽만 다시 묻는다."""
+    keyword = keyword.strip()
+    code = CATEGORY_MAP.get(category)
+    if not keyword or not code or not NAVER_CLIENT_ID or not NAVER_CLIENT_SECRET:
+        return None
+    today = datetime.now(timezone(timedelta(hours=9))).date()
+    year, month = _month_shift(today.year, today.month, -1)
+    start = f"{year:04d}-{month:02d}-01"
+    end = (today.replace(day=1) - timedelta(days=1)).isoformat()
+
+    shares = {}
+    for kind in _BUYER_GROUPS:
+        key = f"proposal-buyers-v1|{kind}|{start[:7]}|{code}|{keyword}"
+        shares[kind] = _cache_get(key)
+        if shares[kind] is None:
+            shares[kind] = _proposal_buyer_shares(kind, keyword, code, start, end)
+            if shares[kind] is not None:
+                _cache_set(key, shares[kind])
+    gender, age = shares["gender"], shares["age"]
+    if gender is None and age is None:
+        return None
+    return {"source": "NAVER_DATALAB_SHOPPING", "keyword": keyword, "category": category,
+            "startDate": start, "endDate": end,
+            "gender": gender and {"male": gender["m"], "female": gender["f"]},
+            "ages": age and [{"from": int(name), "ratio": ratio} for name, ratio in age.items()]}
+
+
 def get_search_trend(keyword: str) -> dict:
     """플레이스용 검색 수요 — 최근 12개월 추이 · 성수기/비수기 · 요일 패턴.
 
